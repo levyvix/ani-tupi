@@ -232,9 +232,12 @@ O intervalo padrão é de 30 minutos e pode ser alterado para um divisor de uma
 hora (`1`, `2`, `3`, `4`, `5`, `6`, `10`, `12`, `15`, `20`, `30` ou `60`) pela
 configuração do monitor. Resultados equivalentes são exibidos como um único
 grupo de fontes, e a fonte configurada explicitamente tem prioridade
-sobre a última fonte reproduzida; sem uma associação inequívoca, o episódio é
-ignorado e o motivo aparece em `status`. Pré-download não altera o progresso
-nem o histórico do AniList.
+sobre a última fonte salva. Quando não há configuração explícita, o monitor
+reaproveita a última fonte salva para aquele anime, se ela tiver título, fonte
+e URL válidos; sem uma associação inequívoca, o episódio é ignorado e o motivo
+aparece em `status`. Pré-download não altera o progresso nem o histórico do AniList.
+Ao executar `airing run` no terminal, barras de progresso mostram os animes e os
+episódios em andamento, com tempo estimado durante cada download.
 
 Ao assistir, o ani-tupi procura primeiro um arquivo local completo e
 compatível. Quando ele não existe ou não pode ser aberto, o app atualiza a

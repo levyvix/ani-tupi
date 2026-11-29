@@ -13,6 +13,7 @@ from typing import Literal
 from models.config import get_data_path
 from models.download import AiringSourceBinding, AiringSourceRecord
 from services.anime.download_catalog import catalog_lock
+from utils.exceptions import PersistenceError
 from utils.logging import get_logger
 
 __all__ = [
@@ -42,7 +43,7 @@ class EffectiveAiringSource:
     """Resolved shared source binding plus its availability."""
 
     binding: AiringSourceBinding | None
-    origin: Literal["binding", "missing", "invalid"]
+    origin: Literal["binding", "last_saved", "missing", "invalid"]
     reason: str | None = None
 
 
@@ -179,13 +180,53 @@ class AiringSourceStore:
             self._write_records(records)
 
     def effective(self, anilist_id: int) -> EffectiveAiringSource:
-        """Resolve the one shared binding for an AniList media ID."""
+        """Resolve the shared binding, then fall back to the saved AniList choice."""
         record = self.load(anilist_id)
-        if record is None:
-            return EffectiveAiringSource(None, "missing", "no source binding")
-        if _is_usable(record.binding):
+        if record is not None and _is_usable(record.binding):
             return EffectiveAiringSource(record.binding, "binding")
+
+        fallback = self._last_saved_binding(anilist_id, self.file_path.parent)
+        if fallback is not None:
+            return EffectiveAiringSource(fallback, "last_saved")
+        if record is None:
+            return EffectiveAiringSource(None, "missing", "no saved source")
         return EffectiveAiringSource(None, "invalid", "no valid source binding")
+
+    @staticmethod
+    def _last_saved_binding(anilist_id: int, data_directory: Path) -> AiringSourceBinding | None:
+        """Adapt the older AniList mapping into the shared source contract.
+
+        Older saved choices live in ``anilist_mappings.json`` and may predate
+        the shared airing source record. Use only its explicit source choice;
+        ``anime_urls`` can contain search results from several sources and is
+        not enough to safely pick one by itself.
+        """
+        try:
+            from utils.persistence import JSONStore
+
+            mapping = JSONStore(data_directory / "anilist_mappings.json").get(str(anilist_id))
+            if not isinstance(mapping, dict):
+                return None
+
+            title = mapping.get("scraper_title")
+            source = mapping.get("source")
+            urls = mapping.get("anime_urls")
+            anime_url = mapping.get("anime_url")
+            if isinstance(urls, dict) and isinstance(source, str):
+                anime_url = urls.get(source) or anime_url
+            if not all(
+                isinstance(value, str) and value.strip() for value in (title, source, anime_url)
+            ):
+                return None
+
+            return AiringSourceBinding(
+                title=title.strip(),
+                source=source.strip(),
+                anime_url=anime_url.strip(),
+                params=mapping.get("params") if isinstance(mapping.get("params"), dict) else {},
+            )
+        except (OSError, PersistenceError, TypeError, ValueError):
+            return None
 
 
 def load_airing_source(anilist_id: int, file_path: Path | None = None) -> AiringSourceRecord | None:
