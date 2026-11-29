@@ -105,6 +105,7 @@ class AnimeDownloadService:
         max_attempts: int = 3,
         request_timeout_seconds: float | None = None,
         catalog_episode_number: int | None = None,
+        progress_position: int = 0,
     ) -> DownloadResult:
         """Download episodes, optionally using a strict linked source context.
 
@@ -129,6 +130,7 @@ class AnimeDownloadService:
                 max_attempts=max_attempts,
                 request_timeout_seconds=request_timeout_seconds,
                 catalog_episode_number=catalog_episode_number,
+                progress_position=progress_position,
             )
 
     def _download_episodes(
@@ -149,6 +151,7 @@ class AnimeDownloadService:
         max_attempts: int,
         request_timeout_seconds: float | None,
         catalog_episode_number: int | None,
+        progress_position: int,
     ) -> DownloadResult:
         """Download episodes for an anime.
 
@@ -261,6 +264,7 @@ class AnimeDownloadService:
                 referrer=referrer,
                 max_attempts=max_attempts,
                 request_timeout_seconds=request_timeout_seconds,
+                progress_position=progress_position,
             )
 
         # Update history
@@ -415,6 +419,7 @@ class AnimeDownloadService:
         referrer: str | None = None,
         max_attempts: int = 3,
         request_timeout_seconds: float | None = None,
+        progress_position: int = 0,
     ) -> tuple[int, list[int], list[int]]:
         """Download episodes with intelligent retry queue and TQDM progress.
 
@@ -445,7 +450,11 @@ class AnimeDownloadService:
                 total=len(episodes),
                 desc=f"📥 {anime_title}",
                 unit="ep",
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
+                position=progress_position,
+                bar_format=(
+                    "{desc} ᗧ{bar} {percentage:3.0f}% "
+                    "{n_fmt}/{total_fmt} ep [{elapsed}<{remaining}]"
+                ),
             )
 
         def worker():

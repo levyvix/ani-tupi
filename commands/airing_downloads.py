@@ -52,7 +52,9 @@ def run(_args: Any) -> int:
     from scrapers import loader
     from services.repository import rep
 
+    print("Iniciando verificação de lançamentos; carregando fontes...", flush=True)
     loader.load_plugins(rep.register)
+    print("Fontes prontas; consultando AniList e verificando episódios...", flush=True)
     monitor = AiringDownloadSystemd()
     result = AiringDownloadScheduler(
         state_path=monitor.state_path,
@@ -61,6 +63,15 @@ def run(_args: Any) -> int:
     ).run_once()
     if result.error:
         print(result.error)
+    elif not result.active:
+        print(
+            "Verificação concluída: "
+            f"{result.successful} baixados, {result.skipped} ignorados, "
+            f"{result.failed} falharam.",
+            flush=True,
+        )
+    else:
+        print("Já existe outra verificação em andamento.", flush=True)
     return result.exit_code
 
 

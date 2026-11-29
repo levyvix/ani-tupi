@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+from tqdm import tqdm
 
 from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
@@ -206,6 +208,7 @@ class AiringDownloadScheduler:
         state_path: Path | None = None,
         lock_path: Path | None = None,
         log_path: Path | None = None,
+        show_progress: bool | None = None,
     ) -> None:
         self.client = client or anilist_client
         self.repository = repository or rep
@@ -219,6 +222,7 @@ class AiringDownloadScheduler:
                 pass
         self.binding_resolver = binding_resolver
         self.processor = processor
+        self.show_progress = sys.stderr.isatty() if show_progress is None else show_progress
         self.settings = settings_obj or AiringDownloadSettings.from_application()
         data_path = get_data_path()
         self.state_path = state_path or data_path / "airing_download_state.json"
@@ -297,9 +301,20 @@ class AiringDownloadScheduler:
             return CycleResult(1, "failed", started_at, _now(), error=error)
 
         seen_ids: set[int] = set()
+        progress = tqdm(
+            total=len(entries),
+            desc="Animes",
+            unit="anime",
+            disable=not self.show_progress,
+            position=0,
+            bar_format=(
+                "{desc} ᗧ{bar} {percentage:3.0f}% {n_fmt}/{total_fmt} [{elapsed}<{remaining}]"
+            ),
+        )
         for entry in entries:
             anilist_id = _value(_value(entry, "media", entry), "id")
             if not isinstance(anilist_id, int) or anilist_id <= 0 or anilist_id in seen_ids:
+                progress.update(1)
                 continue
             seen_ids.add(anilist_id)
             media = _value(entry, "media", entry)
@@ -309,6 +324,7 @@ class AiringDownloadScheduler:
                 or _value(media, "title", "Desconhecido")
             )
             record = {"anilist_id": anilist_id, "title": str(title)}
+            progress.set_postfix_str(str(title)[:36], refresh=True)
             try:
                 if not self._is_releasing(media):
                     record.update(status="skipped", reason="not_releasing", skipped=1)
@@ -330,6 +346,12 @@ class AiringDownloadScheduler:
                 record.update(status="failed", reason="processing_error", error=error, failed=1)
                 self._append_log(f"anime {anilist_id} failed: {error}")
             animes.append(record)
+            progress.set_postfix_str(
+                f"{str(title)[:30]} · {record.get('status', 'em andamento')}",
+                refresh=False,
+            )
+            progress.update(1)
+        progress.close()
 
         failed = any(item.get("status") == "failed" for item in animes)
         result = CycleResult(
@@ -461,12 +483,13 @@ class AiringDownloadScheduler:
                         catalog_episode_number=source_candidate.episode_number,
                         source=source_candidate.source,
                         variant=_value(candidate_binding, "variant", selected_binding.variant),
-                        silent=True,
+                        silent=not self.show_progress,
                         strict=True,
                         headers=_binding_headers(candidate_binding),
                         referrer=_binding_referrer(candidate_binding),
                         max_attempts=self.settings.max_attempts,
                         request_timeout_seconds=self.settings.request_timeout_seconds,
+                        progress_position=1 if self.show_progress else 0,
                     )
                     attempt_successful = int(_value(result, "successful", 0) or 0)
                     attempt_skipped = len(_value(result, "skipped", []) or [])
