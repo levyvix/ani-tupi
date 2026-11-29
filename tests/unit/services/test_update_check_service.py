@@ -37,7 +37,7 @@ def test_update_available_builds_notice(temp_dir):
     assert result.latest_version == "0.9.0"
     assert result.update_available is True
     assert result.message == (
-        "⬆️  Nova versão disponível: 0.8.0 -> 0.9.0. Atualize com: uv tool upgrade ani-tupi"
+        "⬆️  Nova versão disponível: 0.8.0 -> 0.9.0. Atualize com: ani-tupi update"
     )
 
 

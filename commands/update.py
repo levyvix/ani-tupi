@@ -35,7 +35,7 @@ def show_version_info() -> None:
 
     logger.info(f"ani-tupi remoto: {latest_version}")
     if service.is_remote_newer(local_version, latest_version):
-        logger.info(f"⬆️  Atualização disponível. Execute: {settings.updates.update_command}")
+        logger.info("⬆️  Atualização disponível. Execute: ani-tupi update")
     else:
         logger.info("✅ Você já está na versão mais recente.")
 
@@ -55,7 +55,7 @@ def update(args) -> int:
         logger.info("✅ Você já está na versão mais recente.")
         return 0
 
-    logger.info(f"⬆️  Atualização disponível. Execute: {settings.updates.update_command}")
+    logger.info("⬆️  Atualização disponível.")
     logger.info("⏳ Executando comando de atualização...")
 
     completed = None

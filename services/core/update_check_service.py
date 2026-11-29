@@ -95,7 +95,7 @@ class UpdateCheckService:
             message = (
                 "⬆️  Nova versão disponível: "
                 f"{local_version} -> {latest_version}. "
-                f"Atualize com: {self.settings.update_command}"
+                "Atualize com: ani-tupi update"
             )
 
         return UpdateCheckResult(

@@ -20,7 +20,7 @@ def test_startup_notice_is_shown_when_update_available():
         local_version="0.8.0",
         latest_version="0.9.0",
         update_available=True,
-        message="⬆️  Nova versão disponível: 0.8.0 -> 0.9.0. Atualize com: uv tool upgrade ani-tupi",
+        message="⬆️  Nova versão disponível: 0.8.0 -> 0.9.0. Atualize com: ani-tupi update",
     )
 
     with patch(
