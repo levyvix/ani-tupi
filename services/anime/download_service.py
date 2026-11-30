@@ -18,6 +18,7 @@ from collections import deque
 from dataclasses import dataclass
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 from tqdm import tqdm
@@ -648,6 +649,9 @@ class AnimeDownloadService:
                 "file_access_retries": 1,
                 "skip_unavailable_fragments": False,
             }
+            hostname = (urlparse(url).hostname or "").lower()
+            if hostname == "anidrive.click" or hostname.endswith(".anidrive.click"):
+                ydl_opts["extractor_args"] = {"generic": {"impersonate": [""]}}
             if headers or referrer:
                 http_headers = dict(headers or {})
                 if referrer:
