@@ -6,7 +6,7 @@ _ANIDRIVE_TOKEN_RE = re.compile(r"https://anidrive\.click/token/[A-Za-z0-9_-]+(?
 
 _IMAGESKILL_MARKERS = ("imagesskill.com", "cdn.imagesskill.com")
 _ANIVIDEO_REFERER = "https://api.anivideo.net/"
-_DEFAULT_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0"
+DEFAULT_STREAM_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0"
 
 # Cache episode-page -> token referrer so retries don't refetch.
 _anidrive_referrer_cache: dict[str, str] = {}
@@ -57,7 +57,7 @@ def resolve_anidrive_referrer(video_url: str, episode_referrer: str | None) -> s
 
         response = httpx.get(
             episode_referrer,
-            headers={"User-Agent": _DEFAULT_UA, "Accept-Language": "pt-BR,pt;q=0.9"},
+            headers={"User-Agent": DEFAULT_STREAM_USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},
             timeout=8,
             follow_redirects=True,
         )
@@ -72,7 +72,7 @@ def resolve_anidrive_referrer(video_url: str, episode_referrer: str | None) -> s
 
 
 def _lavf_headers(referrer: str) -> str:
-    header_block = f"Referer: {referrer}\\r\\nUser-Agent: {_DEFAULT_UA}\\r\\n"
+    header_block = f"Referer: {referrer}\\r\\nUser-Agent: {DEFAULT_STREAM_USER_AGENT}\\r\\n"
     return f"headers={header_block}"
 
 
@@ -89,7 +89,9 @@ def resolve_mpv_stream_options(url: str, referrer: str | None) -> tuple[str | No
     """
     if is_imagesskill_hls(url):
         effective_referrer = _ANIVIDEO_REFERER
-        header_block = f"Referer: {effective_referrer}\\r\\nUser-Agent: {_DEFAULT_UA}\\r\\n"
+        header_block = (
+            f"Referer: {effective_referrer}\\r\\nUser-Agent: {DEFAULT_STREAM_USER_AGENT}\\r\\n"
+        )
         demuxer_lavf_o = f"extension_picky=0,headers={header_block}"
         return effective_referrer, demuxer_lavf_o
 

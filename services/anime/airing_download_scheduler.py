@@ -25,6 +25,7 @@ from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
 from services.repository import rep
 from utils.logging import get_logger
+from utils.playback_hints import is_anidrive_hls
 
 logger = get_logger(__name__)
 
@@ -486,7 +487,11 @@ class AiringDownloadScheduler:
                         silent=not self.show_progress,
                         strict=True,
                         headers=_binding_headers(candidate_binding),
-                        referrer=_binding_referrer(candidate_binding),
+                        referrer=(
+                            source_candidate.url
+                            if is_anidrive_hls(ep_url)
+                            else _binding_referrer(candidate_binding)
+                        ),
                         max_attempts=self.settings.max_attempts,
                         request_timeout_seconds=self.settings.request_timeout_seconds,
                         progress_position=1 if self.show_progress else 0,
@@ -554,6 +559,7 @@ class AiringDownloadScheduler:
                 range_input=str(episode_number),
                 total_episodes=max(episode_number, 1),
                 get_episode_url=lambda _number, url=player_url: (url, source),
+                referrer=page[0] if is_anidrive_hls(player_url) else None,
             )
             results.append(result)
         successful = sum(int(_value(item, "successful", 0) or 0) for item in results)

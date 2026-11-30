@@ -6,7 +6,7 @@ import tempfile
 from models.config import settings
 from utils.logging import get_logger
 from utils.mpv.log_manager import MPVLogManager
-from utils.playback_hints import resolve_mpv_stream_options
+from utils.playback_hints import DEFAULT_STREAM_USER_AGENT, resolve_mpv_stream_options
 
 logger = get_logger(__name__)
 
@@ -120,7 +120,7 @@ shift+f script-message next-source
                 "--hwdec=no",
                 "--ytdl=yes",
                 f"--ytdl-format={ytdl_format or 'bestvideo[height<=1080]+bestaudio/best'}",
-                "--user-agent=Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+                f"--user-agent={DEFAULT_STREAM_USER_AGENT}",
             ]
         )
 
