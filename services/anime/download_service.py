@@ -18,7 +18,6 @@ from collections import deque
 from dataclasses import dataclass
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
 from tqdm import tqdm
@@ -31,6 +30,11 @@ from models.models import (
     DownloadedEpisode,
 )
 from utils.range_parser import parse_episode_range, RangeParseError
+from utils.playback_hints import (
+    DEFAULT_STREAM_USER_AGENT,
+    is_anidrive_hls,
+    resolve_mpv_stream_options,
+)
 from services.anime.download_catalog import (
     DownloadCatalog,
     atomic_write_json,
@@ -649,13 +653,18 @@ class AnimeDownloadService:
                 "file_access_retries": 1,
                 "skip_unavailable_fragments": False,
             }
-            hostname = (urlparse(url).hostname or "").lower()
-            if hostname == "anidrive.click" or hostname.endswith(".anidrive.click"):
-                ydl_opts["extractor_args"] = {"generic": {"impersonate": [""]}}
-            if headers or referrer:
+            anidrive_hls = is_anidrive_hls(url)
+            if anidrive_hls:
+                referrer, _ = resolve_mpv_stream_options(url, referrer)
+                ydl_opts["extractor_args"] = {"generic": {"impersonate": ["firefox-135"]}}
+                ydl_opts["hls_prefer_native"] = True
+            if headers or referrer or anidrive_hls:
                 http_headers = dict(headers or {})
                 if referrer:
                     http_headers["Referer"] = referrer
+                if anidrive_hls:
+                    http_headers["User-Agent"] = DEFAULT_STREAM_USER_AGENT
+                    http_headers.setdefault("Accept", "*/*")
                 ydl_opts["http_headers"] = http_headers
             if request_timeout_seconds is not None:
                 ydl_opts["socket_timeout"] = request_timeout_seconds
