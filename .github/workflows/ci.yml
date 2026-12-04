@@ -7,6 +7,9 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'docs/**', '.gitignore', 'LICENSE', '.env*']
 
+env:
+  UV_LOCKED: "1"
+
 jobs:
   lint-and-test:
     name: Lint & Test
@@ -36,6 +39,9 @@ jobs:
 
     - name: Verificar pyproject.toml
       run: uv --version
+
+    - name: Verificar uv.lock
+      run: uv lock --check
 
     - name: Validar dependências
       run: uv sync --no-install-project

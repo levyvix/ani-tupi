@@ -117,8 +117,8 @@ Fontes de mangá têm outro contrato: consulte `manga_scrapers/loader.py`
 
 ```bash
 just check               # Lint, tipos, dependências e código morto
-uv run ruff format .     # Formata o código
-uv run pytest            # Testes
+uv run --locked ruff format .  # Formata o código sem reescrever o lock
+uv run --locked pytest         # Testes sem reescrever o lock
 ```
 
 `just check` executa Ruff, Pyright, Deptry e Vulture. A CI roda os mesmos
@@ -126,3 +126,22 @@ checks antes dos testes.
 
 Use sempre `uv`. Nunca edite `pyproject.toml` à mão para dependências — use
 `uv add` / `uv remove`. Commits seguem Conventional Commits (`feat:`, `fix:`, …).
+
+### `uv.lock`
+
+O lockfile deve permanecer versionado e ser gerenciado pelo `uv`; não o edite
+manualmente nem descarte suas alterações sem revisar o diff. `uv run` pode
+atualizá-lo automaticamente quando divergir do `pyproject.toml`, então use
+`uv run --locked ...` nos comandos locais. Se falhar, confira primeiro
+`git diff -- uv.lock` e `uv lock --check`.
+
+Ao alterar dependências, use `uv add`, `uv remove` ou
+`uv lock --upgrade-package <pacote>` e inclua `pyproject.toml` e `uv.lock` no
+mesmo commit. `uv lock --upgrade` atualiza dependências em geral; use apenas
+quando essa atualização ampla for intencional.
+
+O bump de versão do release também precisa atualizar a entrada do próprio projeto
+no lockfile. O `build_command` do semantic-release faz isso com
+`uv lock --upgrade-package "$PACKAGE_NAME"` e inclui `uv.lock` no commit de
+versão. A CI valida o arquivo com `uv lock --check` e usa `UV_LOCKED=1` para
+impedir atualizações implícitas durante os checks.
