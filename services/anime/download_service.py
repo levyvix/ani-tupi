@@ -10,6 +10,7 @@ All operations maintain immutability - no state mutation.
 """
 
 import json
+import ipaddress
 import os
 import shutil
 import threading
@@ -18,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from tqdm import tqdm
@@ -32,6 +34,7 @@ from models.models import (
 from utils.range_parser import parse_episode_range, RangeParseError
 from utils.playback_hints import (
     DEFAULT_STREAM_USER_AGENT,
+    DEFAULT_YTDL_FORMAT,
     is_anidrive_hls,
     resolve_mpv_stream_options,
 )
@@ -640,11 +643,12 @@ class AnimeDownloadService:
 
             # Configure yt-dlp to download best quality
             ydl_opts = {
-                "format": "best",
+                # Match MPV's streaming profile so downloads resolve the same
+                # provider formats and fallbacks as playback.
+                "format": DEFAULT_YTDL_FORMAT,
                 "quiet": True,
                 "no_warnings": True,
                 "outtmpl": str(temp_path / "download.%(ext)s"),
-                "force_generic_extractor": True,
                 "merge_output_format": settings.anime_download.video_format,
                 "continuedl": True,
                 "overwrites": False,
@@ -653,19 +657,37 @@ class AnimeDownloadService:
                 "file_access_retries": 1,
                 "skip_unavailable_fragments": False,
             }
+            # Googlevideo signatures can be bound to the address family that
+            # received the URL. Use that same family for the media request;
+            # never rewrite the signed `ip`, `expire`, `sig` or other query
+            # parameters because doing so invalidates the provider signature.
+            parsed_url = urlsplit(url)
+            signed_ip = parse_qs(parsed_url.query).get("ip", [None])[0]
+            if signed_ip and (parsed_url.hostname or "").endswith("googlevideo.com"):
+                try:
+                    if ipaddress.ip_address(signed_ip).version == 6:
+                        ydl_opts["source_address"] = "::"
+                    else:
+                        ydl_opts["source_address"] = "0.0.0.0"
+                except ValueError:
+                    pass
             anidrive_hls = is_anidrive_hls(url)
+            # Share MPV's source-specific referrer resolution (AniDrive token
+            # embeds and the Anivideo referrer used by imagesskill HLS).
+            referrer, _ = resolve_mpv_stream_options(url, referrer)
             if anidrive_hls:
-                referrer, _ = resolve_mpv_stream_options(url, referrer)
                 ydl_opts["extractor_args"] = {"generic": {"impersonate": ["firefox-135"]}}
                 ydl_opts["hls_prefer_native"] = True
-            if headers or referrer or anidrive_hls:
-                http_headers = dict(headers or {})
-                if referrer:
-                    http_headers["Referer"] = referrer
-                if anidrive_hls:
-                    http_headers["User-Agent"] = DEFAULT_STREAM_USER_AGENT
-                    http_headers.setdefault("Accept", "*/*")
-                ydl_opts["http_headers"] = http_headers
+            # MPV streaming sends this UA and the source episode page as its
+            # referrer. Keep signed query strings untouched: tokens, IP,
+            # expiry and provider parameters are part of the URL signature.
+            http_headers = {"User-Agent": DEFAULT_STREAM_USER_AGENT}
+            http_headers.update(headers or {})
+            if referrer:
+                http_headers["Referer"] = referrer
+            if anidrive_hls:
+                http_headers.setdefault("Accept", "*/*")
+            ydl_opts["http_headers"] = http_headers
             if request_timeout_seconds is not None:
                 ydl_opts["socket_timeout"] = request_timeout_seconds
 
@@ -714,7 +736,10 @@ class AnimeDownloadService:
 
             return True
         except Exception as e:
-            logger.error(f"Failed to download {url}: {e}")
+            parsed_url = urlsplit(url)
+            safe_url = f"{parsed_url.scheme}://{parsed_url.netloc}/[redacted]"
+            safe_error = str(e).replace(url, safe_url)
+            logger.error("Failed to download %s: %s", safe_url, safe_error)
             return False
 
     def _validate_file(self, file_path: Path) -> bool:

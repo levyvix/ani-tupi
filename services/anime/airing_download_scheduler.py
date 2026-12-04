@@ -25,7 +25,6 @@ from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
 from services.repository import rep
 from utils.logging import get_logger
-from utils.playback_hints import is_anidrive_hls
 
 logger = get_logger(__name__)
 
@@ -172,16 +171,6 @@ def _binding_headers(binding: Any) -> dict[str, str] | None:
     if not isinstance(headers, dict):
         return None
     return {str(key): str(value) for key, value in headers.items()}
-
-
-def _binding_referrer(binding: Any) -> str | None:
-    params = _value(binding, "params", {})
-    if isinstance(params, dict):
-        referrer = params.get("referrer") or params.get("referer")
-        if isinstance(referrer, str):
-            return referrer
-    anime_url = _value(binding, "anime_url")
-    return anime_url if isinstance(anime_url, str) else None
 
 
 def _binding_for_source(binding: Any, source: str) -> Any:
@@ -464,44 +453,66 @@ class AiringDownloadScheduler:
                     candidate.episode_number, (candidate,)
                 )
                 episode_done = False
-                for source_candidate in candidates:
-                    candidate_binding = _binding_for_source(
-                        selected_binding, source_candidate.source
-                    )
-                    player_url = self._resolve_player_url(
-                        source_candidate.url, source_candidate.source
-                    )
-                    if not player_url:
-                        continue
-                    ep_url, src = player_url, source_candidate.source
-                    result = self.download_service.download_episodes(
-                        anime_title=_value(candidate_binding, "title", selected_binding.title),
-                        range_input=str(source_candidate.source_episode_number),
-                        total_episodes=source_candidate.source_episode_number,
-                        get_episode_url=lambda _n, u=ep_url, s=src: (u, s),
-                        anilist_id=anilist_id,
-                        season=source_candidate.season,
-                        catalog_episode_number=source_candidate.episode_number,
-                        source=source_candidate.source,
-                        variant=_value(candidate_binding, "variant", selected_binding.variant),
-                        silent=not self.show_progress,
-                        strict=True,
-                        headers=_binding_headers(candidate_binding),
-                        referrer=(
-                            source_candidate.url
-                            if is_anidrive_hls(ep_url)
-                            else _binding_referrer(candidate_binding)
-                        ),
-                        max_attempts=self.settings.max_attempts,
-                        request_timeout_seconds=self.settings.request_timeout_seconds,
-                        progress_position=1 if self.show_progress else 0,
-                    )
-                    attempt_successful = int(_value(result, "successful", 0) or 0)
-                    attempt_skipped = len(_value(result, "skipped", []) or [])
-                    if attempt_successful or attempt_skipped:
-                        successful += attempt_successful
-                        skipped += attempt_skipped
-                        episode_done = True
+                # Match playback's rank-major fallback: try each source's best
+                # player URL first, then each source's next URL. Re-extract the
+                # player URLs on a failed round so signed CDN URLs, tokens and
+                # expiry timestamps are refreshed before retrying.
+                for _attempt in range(self.settings.max_attempts):
+                    resolved_sources = []
+                    for source_candidate in candidates:
+                        candidate_binding = _binding_for_source(
+                            selected_binding, source_candidate.source
+                        )
+                        player_urls = self._resolve_player_urls(
+                            source_candidate.url, source_candidate.source
+                        )
+                        if player_urls:
+                            resolved_sources.append(
+                                (source_candidate, candidate_binding, player_urls)
+                            )
+
+                    for rank in range(max((len(item[2]) for item in resolved_sources), default=0)):
+                        for source_candidate, candidate_binding, player_urls in resolved_sources:
+                            if rank >= len(player_urls):
+                                continue
+                            player_url = player_urls[rank]
+                            result = self.download_service.download_episodes(
+                                anime_title=_value(
+                                    candidate_binding, "title", selected_binding.title
+                                ),
+                                range_input=str(source_candidate.source_episode_number),
+                                total_episodes=source_candidate.source_episode_number,
+                                get_episode_url=lambda _n, u=player_url, s=source_candidate.source: (
+                                    u,
+                                    s,
+                                ),
+                                anilist_id=anilist_id,
+                                season=source_candidate.season,
+                                catalog_episode_number=source_candidate.episode_number,
+                                source=source_candidate.source,
+                                variant=_value(
+                                    candidate_binding, "variant", selected_binding.variant
+                                ),
+                                silent=not self.show_progress,
+                                strict=True,
+                                headers=_binding_headers(candidate_binding),
+                                # Playback passes the episode page as referrer
+                                # for every extracted player candidate.
+                                referrer=source_candidate.url,
+                                max_attempts=1,
+                                request_timeout_seconds=self.settings.request_timeout_seconds,
+                                progress_position=1 if self.show_progress else 0,
+                            )
+                            attempt_successful = int(_value(result, "successful", 0) or 0)
+                            attempt_skipped = len(_value(result, "skipped", []) or [])
+                            if attempt_successful or attempt_skipped:
+                                successful += attempt_successful
+                                skipped += attempt_skipped
+                                episode_done = True
+                                break
+                        if episode_done:
+                            break
+                    if episode_done:
                         break
                 if not episode_done:
                     failed += 1
@@ -544,27 +555,38 @@ class AiringDownloadScheduler:
         if not candidates:
             return {"status": "skipped", "reason": "no_available_episodes", "skipped": 1}
 
-        results: list[Any] = []
+        successful = failed = skipped = 0
         for episode_number in sorted(set(candidates)):
-            page = self.repository.get_episode_url_and_source(
-                _value(binding, "title", title), episode_number
-            )
-            if not page or page[1] != source:
-                continue
-            player_url = self._resolve_player_url(page[0], source)
-            if not player_url:
-                continue
-            result = self.download_service.download_episodes(
-                anime_title=_value(binding, "title", title),
-                range_input=str(episode_number),
-                total_episodes=max(episode_number, 1),
-                get_episode_url=lambda _number, url=player_url: (url, source),
-                referrer=page[0] if is_anidrive_hls(player_url) else None,
-            )
-            results.append(result)
-        successful = sum(int(_value(item, "successful", 0) or 0) for item in results)
-        failed = sum(len(_value(item, "failed", []) or []) for item in results)
-        skipped = sum(len(_value(item, "skipped", []) or []) for item in results)
+            episode_done = False
+            for _attempt in range(self.settings.max_attempts):
+                page = self.repository.get_episode_url_and_source(
+                    _value(binding, "title", title), episode_number
+                )
+                if not page or page[1] != source:
+                    break
+                player_urls = self._resolve_player_urls(page[0], source)
+                for player_url in player_urls:
+                    result = self.download_service.download_episodes(
+                        anime_title=_value(binding, "title", title),
+                        range_input=str(episode_number),
+                        total_episodes=max(episode_number, 1),
+                        get_episode_url=lambda _number, url=player_url: (url, source),
+                        headers=_binding_headers(binding),
+                        referrer=page[0],
+                        max_attempts=1,
+                        request_timeout_seconds=self.settings.request_timeout_seconds,
+                    )
+                    attempt_successful = int(_value(result, "successful", 0) or 0)
+                    attempt_skipped = len(_value(result, "skipped", []) or [])
+                    if attempt_successful or attempt_skipped:
+                        successful += attempt_successful
+                        skipped += attempt_skipped
+                        episode_done = True
+                        break
+                if episode_done:
+                    break
+            if not episode_done:
+                failed += 1
         return {
             "status": "failed" if failed else "completed",
             "successful": successful,
@@ -573,12 +595,12 @@ class AiringDownloadScheduler:
             "reason": "download_failed" if failed else "downloaded_or_current",
         }
 
-    def _resolve_player_url(self, page_url: str, source: str) -> str | None:
+    def _resolve_player_urls(self, page_url: str, source: str) -> list[str]:
         method = getattr(self.repository, "search_player_from_page", None)
         if method is None:
-            return None
+            return []
         candidates = method(page_url, source) or []
-        return candidates[0] if candidates else None
+        return list(dict.fromkeys(url for url in candidates if isinstance(url, str) and url))
 
     def _write_state(self, result: CycleResult) -> None:
         payload = result.as_dict()
