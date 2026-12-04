@@ -7,6 +7,7 @@ _ANIDRIVE_TOKEN_RE = re.compile(r"https://anidrive\.click/token/[A-Za-z0-9_-]+(?
 _IMAGESKILL_MARKERS = ("imagesskill.com", "cdn.imagesskill.com")
 _ANIVIDEO_REFERER = "https://api.anivideo.net/"
 DEFAULT_STREAM_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0"
+DEFAULT_YTDL_FORMAT = "bestvideo[height<=1080]+bestaudio/best"
 
 # Cache episode-page -> token referrer so retries don't refetch.
 _anidrive_referrer_cache: dict[str, str] = {}
