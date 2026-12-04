@@ -144,7 +144,11 @@ version_toml = ["pyproject.toml:project.version"]
 branch = "master"
 upload_to_pypi = false
 upload_to_release = true
-build_command = "uv build"
+build_command = """
+uv lock --upgrade-package "$PACKAGE_NAME"
+git add uv.lock
+uv build
+"""
 commit_message = "chore(version): bump to {version}"
 tag_format = "v{version}"
 
