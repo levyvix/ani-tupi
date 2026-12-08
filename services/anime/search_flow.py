@@ -12,6 +12,8 @@ Seções:
 - Fluxo de busca incremental
 """
 
+from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+
 from models.config import settings
 from services.anime.search_state import IncrementalSearchState, SearchResultSet
 from services.anime.search_result_models import (
@@ -55,6 +57,13 @@ _filter_anime_results = filter_anime_results
 
 
 logger = get_logger(__name__)
+
+
+def get_scraper_cache(anime_title: str):
+    """Lazy AniList cache adapter retained as a patchable search dependency."""
+    from services.anilist.anilist_service import get_scraper_cache as get_cache
+
+    return get_cache(anime_title)
 
 
 # === Busca nos scrapers ===
@@ -568,8 +577,6 @@ def _ensure_anime_sources_in_repo(selected_anime: str, *fallback_queries: str) -
 
 def run_dual_contextual_search(user_query: str, official_query: str) -> DualSearchResults:
     """Run user query and official-title query in parallel and return both result sets."""
-    from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
-
     with ProcessPoolExecutor(max_workers=2) as executor:
         user_future = executor.submit(
             _parallel_contextual_search_worker,
@@ -660,8 +667,6 @@ def _try_cache_hit(
     Returns ``True`` when a cache entry was found and loaded (so the caller can
     treat ``candidate_query`` as the selected anime), ``False`` otherwise.
     """
-    from services.anilist.anilist_service import get_scraper_cache
-
     cache_data = get_scraper_cache(candidate_query)
     if not cache_data:
         return False

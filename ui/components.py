@@ -8,6 +8,7 @@ This module consolidates menu system and loading indicators:
 
 import sys
 from contextlib import contextmanager
+from typing import Any
 
 from rich.console import Console
 from rich.live import Live
@@ -17,6 +18,18 @@ from rich.theme import Theme
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+class _LazyInquirer:
+    """Load InquirerPy only when an interactive prompt is opened."""
+
+    def __getattr__(self, name: str) -> Any:
+        from InquirerPy import inquirer as inquirer_module  # type: ignore[import-untyped]
+
+        return getattr(inquirer_module, name)
+
+
+inquirer = _LazyInquirer()
 
 # Catppuccin Mocha Theme
 CATPPUCCIN_MOCHA = Theme(
@@ -98,7 +111,6 @@ def menu(
         - Fuzzy search enabled by default
 
     """
-    from InquirerPy import inquirer  # type: ignore[import-untyped]
     from InquirerPy.separator import Separator
 
     # Add "Sair" to options
@@ -200,7 +212,6 @@ def menu_navigate(
         - Fuzzy search enabled by default
 
     """
-    from InquirerPy import inquirer  # type: ignore[import-untyped]
     from InquirerPy.separator import Separator
 
     # Add navigation options
