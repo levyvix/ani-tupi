@@ -5,7 +5,7 @@ from collections import defaultdict
 from threading import Lock, Thread
 
 from models.config import settings
-from models.models import EpisodeData
+from models.anime import EpisodeData
 from utils.logging import get_logger
 
 __all__ = ["EpisodeRepository", "parse_episode_number", "sort_by_priority"]

@@ -9,7 +9,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from models.config import settings
-from models.models import SearchResults, SearchMetadata, AnimeSearchResult
+from models.anime import SearchResults, SearchMetadata, AnimeSearchResult
 from scrapers.core.search_deadline import SearchDeadlineExceeded, use_search_deadline
 from utils.title_normalization import (
     dedup_signature,

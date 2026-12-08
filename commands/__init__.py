@@ -1,17 +1,27 @@
-"""Command handlers for ani-tupi CLI.
+"""Command handlers, imported from their modules only when requested."""
 
-Each module handles a specific user interaction flow:
-- anime.py: Anime search, selection, and playback
-- anilist.py: AniList integration (auth and menu)
-- manga.py: Manga search and reading
-- sources.py: Plugin/source management
-"""
-
-from commands.anime import anime
-from commands.anilist import anilist_auth, anilist_menu
-from commands.config import config
-from commands.manga import manga
-from commands.update import update
-from commands.sources import manage_sources
+from importlib import import_module
+from typing import Any
 
 __all__ = ["anime", "anilist_auth", "anilist_menu", "config", "manga", "manage_sources", "update"]
+
+_EXPORTS = {
+    "anime": (".anime", "anime"),
+    "anilist_auth": (".anilist", "anilist_auth"),
+    "anilist_menu": (".anilist", "anilist_menu"),
+    "config": (".config", "config"),
+    "manga": (".manga", "manga"),
+    "manage_sources": (".sources", "manage_sources"),
+    "update": (".update", "update"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name, attribute_name = _EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+
+    value = getattr(import_module(module_name, __name__), attribute_name)
+    globals()[name] = value
+    return value

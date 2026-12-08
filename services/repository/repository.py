@@ -9,7 +9,7 @@ Coordinates between specialized repositories:
 
 from services.repository.search_repository import SearchRepository
 from services.repository.episode_repository import EpisodeRepository
-from models.models import SearchResults
+from models.anime import SearchResults
 from utils.logging import get_logger
 
 __all__ = ["Repository", "rep"]

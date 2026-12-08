@@ -9,19 +9,39 @@ Architecture:
 - _classify_error(): Determines if error is retryable (network) or not (auth)
 """
 
-from utils.logging import get_logger
+from __future__ import annotations
+
 from pathlib import Path
 
 from models.config import get_data_path, settings
-from models.models import OfflineSyncQueue, OfflineSyncQueueEntry
-from services.anime.playback_service import sync_progress_to_anilist
 
 __all__ = [
     "add_to_queue",
     "retry_offline_syncs",
 ]
 
-logger = get_logger(__name__)
+
+class _LazyLogger:
+    """Avoid initializing logging when no offline queue needs processing."""
+
+    _logger = None
+
+    def __getattr__(self, name: str):
+        if self._logger is None:
+            from utils.logging import get_logger
+
+            self._logger = get_logger(__name__)
+        return getattr(self._logger, name)
+
+
+logger = _LazyLogger()
+
+
+def sync_progress_to_anilist(*args, **kwargs):
+    """Load playback integration only when a queued sync needs a retry."""
+    from services.anime.playback_service import sync_progress_to_anilist as sync
+
+    return sync(*args, **kwargs)
 
 
 def _get_queue_path() -> Path:
@@ -37,6 +57,8 @@ def _load_queue() -> OfflineSyncQueue:
     Returns:
         OfflineSyncQueue (empty if file not found)
     """
+    from models.models import OfflineSyncQueue
+
     queue_path = _get_queue_path()
     if not queue_path.exists():
         return OfflineSyncQueue()
@@ -150,6 +172,8 @@ def add_to_queue(
         is_local: Whether episode came from local library
         file_path: Path to local episode file (for cleanup after sync)
     """
+    from models.models import OfflineSyncQueueEntry
+
     # Load current queue
     queue = _load_queue()
 
@@ -222,6 +246,10 @@ def retry_offline_syncs() -> dict[str, int]:
     Returns:
         Dictionary with {"successful": N, "failed": M} counts
     """
+    queue_path = _get_queue_path()
+    if not queue_path.exists():
+        return {"successful": 0, "failed": 0}
+
     queue = _load_queue()
     if not queue.entries:
         if queue.failed_entries:

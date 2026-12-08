@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from models.models import SearchResults
+from models.anime import SearchResults
 from services.anime.search_state import IncrementalSearchState
 
 

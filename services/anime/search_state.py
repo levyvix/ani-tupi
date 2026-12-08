@@ -3,7 +3,7 @@
 import time
 from dataclasses import dataclass, field
 
-from models.models import SearchResults
+from models.anime import SearchResults
 
 
 @dataclass

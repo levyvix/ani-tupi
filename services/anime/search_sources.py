@@ -1,8 +1,9 @@
 """Scraper-backed source search and AniList-assisted result ranking."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from models.models import SearchResults
+from models.anime import SearchResults
 
 
 @dataclass
@@ -24,36 +25,43 @@ def perform_scraper_search(
     ranking, and returns the ranked titles-with-sources plus the query actually
     used and any AniList reference title discovered.
     """
-    search_results = repository.search_anime(partial_query, verbose=True)
-
-    search_metadata = repository.get_search_metadata(search_results=search_results)
-    used_query = search_metadata.used_query or partial_query
-
-    ranking_query = used_query
-    anilist_reference_title: str | None = None
-    anilist_results = None
+    # AniList lookup and source scraping use independent network requests. Run
+    # them together so result ranking adds only the slower of the two waits.
+    discovery_executor = ThreadPoolExecutor(max_workers=1)
+    discovery_future = discovery_executor.submit(discover_anilist, partial_query)
     try:
-        log.info("🔍 Conferindo correspondência e progresso no AniList...")
-        anilist_results = discover_anilist(used_query)
-        if anilist_results:
-            ranking_query = anilist_results[0].title
-            anilist_reference_title = ranking_query
-    except Exception as e:
-        log.debug(f"AniList indisponível para '{used_query}': {e}")
+        search_results = repository.search_anime(partial_query, verbose=True)
 
-    titles_with_sources = get_ranked_titles(
-        filter_by_query=used_query,
-        original_query=ranking_query,
-        anilist_results=anilist_results,
-        search_results=search_results,
-    )
+        search_metadata = repository.get_search_metadata(search_results=search_results)
+        used_query = search_metadata.used_query or partial_query
 
-    if anilist_reference_title:
-        titles_with_sources = ranker(titles_with_sources, anilist_reference_title)
+        ranking_query = used_query
+        anilist_reference_title: str | None = None
+        anilist_results = None
+        try:
+            log.info("🔍 Conferindo correspondência e progresso no AniList...")
+            anilist_results = discovery_future.result()
+            if anilist_results:
+                ranking_query = anilist_results[0].title
+                anilist_reference_title = ranking_query
+        except Exception as e:
+            log.debug(f"AniList indisponível para '{used_query}': {e}")
 
-    return ScraperSearchOutcome(
-        titles_with_sources, used_query, anilist_reference_title, search_results
-    )
+        titles_with_sources = get_ranked_titles(
+            filter_by_query=used_query,
+            original_query=ranking_query,
+            anilist_results=anilist_results,
+            search_results=search_results,
+        )
+
+        if anilist_reference_title:
+            titles_with_sources = ranker(titles_with_sources, anilist_reference_title)
+
+        return ScraperSearchOutcome(
+            titles_with_sources, used_query, anilist_reference_title, search_results
+        )
+    finally:
+        discovery_executor.shutdown(wait=False, cancel_futures=True)
 
 
 __all__ = ["ScraperSearchOutcome", "perform_scraper_search"]

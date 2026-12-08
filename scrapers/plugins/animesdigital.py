@@ -12,6 +12,7 @@ import base64
 import json
 from utils.logging import get_logger
 import re
+from urllib.parse import parse_qs, urlsplit
 from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from typing import TypedDict
@@ -23,11 +24,13 @@ from thefuzz import fuzz
 from scrapers.core.selenium_driver import SeleniumWebDriver
 from scrapers.plugins.utils import (
     extract_anivideo_hls,
+    get_shared_http_client,
     http_get_with_retry,
     http_request_with_retry,
     load_plugin,
     store_player_source,
 )
+from scrapers.core.blogger_resolver import resolve_blogger_token
 from models.models import AnimeMetadata, ScrapedEpisodes
 
 logger = get_logger(__name__)
@@ -93,6 +96,72 @@ class AnimeResult(TypedDict):
 class AnimesDigital:
     name = "animesdigital"
 
+    @staticmethod
+    def _episode_number(value: str) -> int | None:
+        match = re.search(r"(?:epis[oó]dio|ep)\s*0*(\d+)\b", value, re.IGNORECASE)
+        return int(match.group(1)) if match else None
+
+    def _resolve_blogger_episode(
+        self, blogger_url: str, episode_number: int | None, container: list, event
+    ) -> None:
+        """Resolve the requested clip from a Blogger post containing a playlist.
+
+        AnimesDigital's encoded ``bg.mp4`` URL contains the Blogger post URL,
+        not a media URL. Passing that post to MPV makes yt-dlp treat every
+        episode in the post as a playlist. Resolve only the token matching the
+        episode requested by the AnimesDigital page.
+        """
+        try:
+            response = http_get_with_retry(
+                blogger_url,
+                headers=BROWSER_HEADERS,
+                timeout=REQUEST_TIMEOUT,
+                follow_redirects=True,
+            )
+            soup = BeautifulSoup(response.text, "html.parser")
+            embeds = soup.select('iframe[src*="blogger.com/video.g?token="]')
+            if not embeds:
+                return
+
+            # The post embeds episodes in order. If the episode metadata is
+            # unavailable, use a single embed only; guessing within a playlist
+            # risks silently playing the wrong episode.
+            if episode_number is None:
+                if len(embeds) != 1:
+                    return
+                episode_number = 1
+            if episode_number < 1 or episode_number > len(embeds):
+                return
+
+            embed_url = embeds[episode_number - 1].get("src", "")
+            token = parse_qs(urlsplit(embed_url).query).get("token", [None])[0]
+            if not token:
+                return
+
+            video_url = resolve_blogger_token(token)
+            store_player_source(container, event, video_url)
+        except Exception as e:
+            logger.debug("Could not resolve AnimesDigital Blogger episode: %s", e)
+
+    @staticmethod
+    def _episode_number_from_page(html_content: str, proxy_url: str) -> int | None:
+        """Get the clip number from the proxy's encoded title or page metadata."""
+        query = parse_qs(urlsplit(proxy_url).query)
+        encoded_title = query.get("q", [None])[0]
+        if encoded_title:
+            try:
+                title = base64.b64decode(encoded_title + "=" * (-len(encoded_title) % 4)).decode(
+                    "utf-8"
+                )
+                if episode_number := AnimesDigital._episode_number(title):
+                    return episode_number
+            except (ValueError, UnicodeDecodeError):
+                pass
+
+        soup = BeautifulSoup(html_content, "html.parser")
+        title = soup.select_one('meta[itemprop="name"]')
+        return AnimesDigital._episode_number(title.get("content", "")) if title else None
+
     def _search_api(
         self, query: str, page: int = 1, limit: int = 200, audio_type: str = "legendado"
     ) -> tuple[list[AnimeResult], dict]:
@@ -117,6 +186,7 @@ class AnimesDigital:
                 headers=API_HEADERS,
                 timeout=REQUEST_TIMEOUT,
                 follow_redirects=True,
+                client=get_shared_http_client(),
             )
             data = response.json()
             results = self._parse_html_results(data.get("results", []))
@@ -197,31 +267,52 @@ class AnimesDigital:
 
     def _collect_api_results(self, query_words: list[str]) -> dict:
         all_anime: dict = {}
-        for word_count in range(1, len(query_words) + 1):
-            incremental_query = " ".join(query_words[:word_count])
-            try:
-                for audio_type in ["legendado", "dublado"]:
-                    results, _ = self._search_api(incremental_query, audio_type=audio_type)
-                    for result in results:
-                        normalized = _strip_audio_marker(result["title"])
-                        self._merge_into(
-                            all_anime,
-                            normalized,
-                            audio_type,
-                            result["url"],
-                            result.get("image", ""),
+        audio_types = ("legendado", "dublado")
+        with ThreadPoolExecutor(max_workers=len(audio_types)) as executor:
+            for word_count in range(1, len(query_words) + 1):
+                incremental_query = " ".join(query_words[:word_count])
+                futures = {
+                    audio_type: executor.submit(
+                        copy_context().run,
+                        self._search_api,
+                        incremental_query,
+                        audio_type=audio_type,
+                    )
+                    for audio_type in audio_types
+                }
+                for audio_type, future in futures.items():
+                    try:
+                        results, _ = future.result()
+                        for result in results:
+                            normalized = _strip_audio_marker(result["title"])
+                            self._merge_into(
+                                all_anime,
+                                normalized,
+                                audio_type,
+                                result["url"],
+                                result.get("image", ""),
+                            )
+                    except (AttributeError, KeyError, ValueError, IndexError) as e:
+                        logger.error(
+                            f"❌ AnimesDigital API search failed for '{incremental_query}': {e}"
                         )
-            except (AttributeError, KeyError, ValueError, IndexError) as e:
-                logger.error(f"❌ AnimesDigital API search failed for '{incremental_query}': {e}")
         return all_anime
 
     def _collect_homepage_results(self, query_words: list[str]) -> dict:
         all_anime: dict = {}
+        try:
+            homepage_episodes = self._fetch_homepage_episodes()
+        except httpx.HTTPError as e:
+            logger.debug("AnimesDigital homepage fetch failed: %s", e)
+            return all_anime
+
         for word_count in range(1, len(query_words) + 1):
             incremental_query = " ".join(query_words[:word_count])
             for audio_type in ["legendado", "dublado"]:
-                homepage_results = self.search_homepage_incremental(
-                    incremental_query, audio_type=audio_type
+                homepage_results = self._match_homepage_episodes(
+                    homepage_episodes,
+                    incremental_query,
+                    audio_type,
                 )
                 seen_titles: set[str] = set()
                 for ep in homepage_results:
@@ -298,9 +389,15 @@ class AnimesDigital:
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
         query_words = query.lower().split()
-        all_anime = self._collect_api_results(query_words)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            api_future = executor.submit(copy_context().run, self._collect_api_results, query_words)
+            homepage_future = executor.submit(
+                copy_context().run, self._collect_homepage_results, query_words
+            )
+            all_anime = api_future.result()
+            homepage_results = homepage_future.result()
 
-        for normalized, data in self._collect_homepage_results(query_words).items():
+        for normalized, data in homepage_results.items():
             if normalized not in all_anime:
                 all_anime[normalized] = data
             else:
@@ -456,28 +553,51 @@ class AnimesDigital:
             if hls_url := extract_anivideo_hls(html_content):
                 store_player_source(container, event, hls_url)
 
-            mp4_decoded = None
-            mp4_encoded = None
-            for mp4_url in re.findall(r'https://[^"<>\s]+\.mp4(?:[^\s"<>]*)?', html_content):
-                if "animesdigital.org/" in mp4_url and "aHR0cHM6Ly9" in mp4_url:
-                    mp4_encoded = mp4_url
-                    match = re.search(r"animesdigital\.org/([A-Za-z0-9+/]+={0,2})/", mp4_url)
-                    if match:
-                        try:
-                            mp4_decoded = base64.b64decode(match.group(1)).decode("utf-8")
-                        except (ValueError, UnicodeDecodeError):
-                            pass
-                    break
+            # The encoded part of AnimesDigital's bg.mp4 proxy is a Blogger
+            # post URL. It is a page with one iframe per episode, not the
+            # selected episode's media URL. Resolve the matching Blogger token
+            # first and retain the proxy/other iframe only as fallbacks.
+            soup = BeautifulSoup(html_content, "html.parser")
+            iframe_urls = [iframe.get("src", "") for iframe in soup.find_all("iframe", src=True)]
+            proxy_urls = [
+                iframe_url
+                for iframe_url in iframe_urls
+                if "animesdigital.org/" in iframe_url and "/bg.mp4" in iframe_url
+            ]
+            proxy_fallbacks = []
+            for proxy_url in proxy_urls:
+                match = re.search(
+                    r"animesdigital\.org/([A-Za-z0-9+/]+={0,2})/\d+/bg\.mp4",
+                    proxy_url,
+                )
+                if not match:
+                    continue
+                try:
+                    encoded_page = match.group(1)
+                    blogger_url = base64.b64decode(
+                        encoded_page + "=" * (-len(encoded_page) % 4)
+                    ).decode("utf-8")
+                except (ValueError, UnicodeDecodeError):
+                    continue
 
-            for candidate in (mp4_decoded, mp4_encoded):
-                if candidate:
-                    store_player_source(container, event, candidate)
+                blogger_host = urlsplit(blogger_url).hostname or ""
+                if "blogspot." in blogger_host or "blogger.com/blog/" in blogger_url:
+                    episode_number = self._episode_number_from_page(html_content, proxy_url)
+                    self._resolve_blogger_episode(blogger_url, episode_number, container, event)
+                elif re.search(r"\.(?:m3u8|mp4)(?:$|\?)", blogger_url, re.IGNORECASE):
+                    store_player_source(container, event, blogger_url)
 
-            if container:
-                return
+                # Keep the site's proxied media endpoint after the direct
+                # Blogger stream so MPV can still try it if the resolver fails.
+                proxy_fallbacks.append(proxy_url)
 
-            logger.debug("No direct video sources found, falling back to iframe method")
+            # Preserve Anivideo and any other iframe players after the direct
+            # Blogger resolution. The encoded proxy itself is last because the
+            # server currently denies direct playback with HTTP 403.
+            logger.debug("Checking AnimesDigital iframe player fallbacks")
             self._extract_iframe_src(html_content, container, event)
+            for proxy_url in proxy_fallbacks:
+                store_player_source(container, event, proxy_url)
 
         except (
             httpx.TimeoutException,
@@ -506,6 +626,7 @@ class AnimesDigital:
             headers={"User-Agent": USER_AGENT},
             timeout=10,
             follow_redirects=True,
+            client=get_shared_http_client(),
         )
         soup = BeautifulSoup(response.text, "html.parser")
 
@@ -606,28 +727,7 @@ class AnimesDigital:
     def search_homepage_incremental(self, title: str, audio_type: str = "legendado") -> list[dict]:
         try:
             all_episodes = self._fetch_homepage_episodes()
-            if not all_episodes:
-                logger.debug("No parseable episodes found on homepage")
-                return []
-
-            matched = self._incremental_fuzzy_match(all_episodes, title)
-            matched = self._filter_by_audio(matched, audio_type)
-
-            if not matched:
-                return []
-
-            anime_scores: dict[str, int] = {}
-            for score, anime_title, _ in matched:
-                if anime_title not in anime_scores or score > anime_scores[anime_title]:
-                    anime_scores[anime_title] = score
-            best_anime = max(anime_scores.items(), key=lambda x: x[1])[0]
-            result = [ep for _, anime, ep in matched if anime == best_anime]
-            result.sort(key=lambda ep: ep["episode_number"])
-
-            logger.debug(
-                f"AnimesDigital homepage search for '{title}': found {len(result)} episodes"
-            )
-            return result
+            return self._match_homepage_episodes(all_episodes, title, audio_type)
 
         except httpx.HTTPError as e:
             logger.debug("AnimesDigital homepage fetch failed: %s", e)
@@ -635,6 +735,29 @@ class AnimesDigital:
         except (AttributeError, KeyError, ValueError, IndexError) as e:
             logger.debug(f"Error searching AnimesDigital homepage: {e}")
             return []
+
+    def _match_homepage_episodes(
+        self, all_episodes: list[dict], title: str, audio_type: str
+    ) -> list[dict]:
+        if not all_episodes:
+            logger.debug("No parseable episodes found on homepage")
+            return []
+
+        matched = self._incremental_fuzzy_match(all_episodes, title)
+        matched = self._filter_by_audio(matched, audio_type)
+        if not matched:
+            return []
+
+        anime_scores: dict[str, int] = {}
+        for score, anime_title, _ in matched:
+            if anime_title not in anime_scores or score > anime_scores[anime_title]:
+                anime_scores[anime_title] = score
+        best_anime = max(anime_scores.items(), key=lambda x: x[1])[0]
+        result = [ep for _, anime, ep in matched if anime == best_anime]
+        result.sort(key=lambda ep: ep["episode_number"])
+
+        logger.debug(f"AnimesDigital homepage search for '{title}': found {len(result)} episodes")
+        return result
 
 
 def load(register) -> None:

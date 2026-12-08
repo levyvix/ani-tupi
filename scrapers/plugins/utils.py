@@ -1,4 +1,6 @@
+import atexit
 import re
+import threading
 
 import httpx
 from scrapers.core.search_deadline import bounded_timeout, sleep_with_search_deadline
@@ -10,6 +12,31 @@ DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
     "Accept-Language": "pt-BR,pt;q=0.9",
 }
+
+_shared_http_client: httpx.Client | None = None
+_shared_http_client_lock = threading.Lock()
+
+
+def get_shared_http_client() -> httpx.Client:
+    """Return the process-wide pooled client used by multi-request scrapers."""
+    global _shared_http_client
+    if _shared_http_client is None:
+        with _shared_http_client_lock:
+            if _shared_http_client is None:
+                from models.config import settings
+
+                performance = settings.performance
+                _shared_http_client = httpx.Client(
+                    limits=httpx.Limits(
+                        max_connections=performance.http_pool_maxsize,
+                        max_keepalive_connections=min(
+                            performance.http_pool_connections,
+                            performance.http_pool_maxsize,
+                        ),
+                    )
+                )
+                atexit.register(_shared_http_client.close)
+    return _shared_http_client
 
 
 class CloudflareChallengeError(httpx.HTTPStatusError):

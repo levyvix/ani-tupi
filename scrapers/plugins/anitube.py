@@ -1,3 +1,5 @@
+from contextvars import copy_context
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 
 import httpx
@@ -7,6 +9,7 @@ from models.models import AnimeMetadata, ScrapedEpisodes
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
     extract_anivideo_hls,
+    get_shared_http_client,
     http_get_with_retry,
     load_plugin,
     store_player_source,
@@ -25,19 +28,20 @@ class AniTube:
     base_url = "https://www.anitube.zip"
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
-        collected: list[AnimeMetadata] = []
-
-        def _do_search(q: str) -> None:
+        def _do_search(q: str, client) -> list[AnimeMetadata]:
+            collected: list[AnimeMetadata] = []
             try:
                 url = f"{self.base_url}/wp-json/wp/v2/posts?search={urllib.parse.quote(q)}&per_page=20"
-                response = http_get_with_retry(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+                response = http_get_with_retry(
+                    url, headers=HEADERS, timeout=REQUEST_TIMEOUT, client=client
+                )
                 posts = response.json()
             except (httpx.HTTPError, ValueError) as e:
                 logger.debug(f"AniTube search request failed for '{q}': {e}")
-                return
+                return collected
             if not isinstance(posts, list):
                 logger.debug(f"AniTube returned unexpected search payload for '{q}'")
-                return
+                return collected
             for post in posts:
                 if not isinstance(post, dict):
                     continue
@@ -58,9 +62,16 @@ class AniTube:
                         .replace("&#8211;", "–")
                     )
                     collected.append(AnimeMetadata(title=title.strip(), url=link, source=self.name))
+            return collected
 
-        _do_search(query)
-        _do_search(f"{query} todos os episodios")
+        queries = (query, f"{query} todos os episodios")
+        client = get_shared_http_client()
+        with ThreadPoolExecutor(max_workers=len(queries)) as executor:
+            futures = [
+                executor.submit(copy_context().run, _do_search, search_query, client)
+                for search_query in queries
+            ]
+            collected = [result for future in futures for result in future.result()]
         return collected
 
     def search_episodes(self, anime: str, url: str, params: dict | None) -> list[ScrapedEpisodes]:

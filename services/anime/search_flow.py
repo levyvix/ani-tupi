@@ -12,8 +12,6 @@ Seções:
 - Fluxo de busca incremental
 """
 
-from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
-
 from models.config import settings
 from services.anime.search_state import IncrementalSearchState, SearchResultSet
 from services.anime.search_result_models import (
@@ -31,10 +29,8 @@ from services.anime.search_ranking import (
     filter_anime_results,
     rank_anime_results_by_reference,
 )
-from models.models import AnimeTitleResolution, SearchResults
-from services.anilist.anilist_service import get_scraper_cache
+from models.anime import AnimeTitleResolution, SearchResults
 from utils.title_normalization import normalize_anime_title
-from services.anime.title_resolution import AnimeTitleResolver
 from services.core import ui_bridge
 from services.repository import rep
 from utils.logging import get_logger
@@ -77,12 +73,16 @@ def _get_ranked_titles_with_sources(
 
 def _perform_scraper_search(partial_query: str) -> ScraperSearchOutcome:
     """Use injected search dependencies while preserving the legacy patch point."""
-    from services.anilist.anilist_service import auto_discover_anilist_id
+
+    def discover_anilist(query: str):
+        from services.anilist.anilist_service import auto_discover_anilist_id
+
+        return auto_discover_anilist_id(query)
 
     return perform_scraper_search(
         partial_query,
         repository=rep,
-        discover_anilist=auto_discover_anilist_id,
+        discover_anilist=discover_anilist,
         get_ranked_titles=_get_ranked_titles_with_sources,
         ranker=rank_anime_results_by_reference,
         log=logger,
@@ -568,6 +568,8 @@ def _ensure_anime_sources_in_repo(selected_anime: str, *fallback_queries: str) -
 
 def run_dual_contextual_search(user_query: str, official_query: str) -> DualSearchResults:
     """Run user query and official-title query in parallel and return both result sets."""
+    from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+
     with ProcessPoolExecutor(max_workers=2) as executor:
         user_future = executor.submit(
             _parallel_contextual_search_worker,
@@ -607,6 +609,8 @@ def _resolve_search_query(query: str) -> AnimeTitleResolution | None:
         return None
 
     logger.info(f"🧭 Procurando um título oficial para '{query}'...")
+    from services.anime.title_resolution import AnimeTitleResolver
+
     resolver = AnimeTitleResolver()
     resolution = resolver.resolve(query)
     if resolution and resolution.resolved_title.casefold() != query.strip().casefold():
@@ -656,6 +660,8 @@ def _try_cache_hit(
     Returns ``True`` when a cache entry was found and loaded (so the caller can
     treat ``candidate_query`` as the selected anime), ``False`` otherwise.
     """
+    from services.anilist.anilist_service import get_scraper_cache
+
     cache_data = get_scraper_cache(candidate_query)
     if not cache_data:
         return False
