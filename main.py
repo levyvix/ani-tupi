@@ -1,24 +1,67 @@
 import argparse
+import importlib
 import sys
+from types import SimpleNamespace
 
-from scrapers import loader
-from services.repository import rep
-from ui.components import menu
-from commands import (
-    anime as anime_cmd,
-    anilist_auth as anilist_auth_cmd,
-    anilist_menu as anilist_menu_cmd,
-    config as config_cmd,
-    airing_downloads as airing_downloads_cmd,
-    manage_sources as manage_sources_cmd,
-    manga as manga_cmd,
-    update as update_cmd,
-)
-from commands.cache import handle_clear_cache
-from commands.update import run_startup_update_check, show_version_info
-from utils.logging import get_logger
 
-logger = get_logger(__name__)
+def _run_command(module_name: str, handler_name: str, args):
+    """Import one command only when argument dispatch selects it."""
+    module = importlib.import_module(f"commands.{module_name}")
+    return getattr(module, handler_name)(args)
+
+
+def anime_cmd(args):
+    return _run_command("anime", "anime", args)
+
+
+def anilist_auth_cmd(args):
+    return _run_command("anilist", "anilist_auth", args)
+
+
+def anilist_menu_cmd(args):
+    return _run_command("anilist", "anilist_menu", args)
+
+
+def config_cmd(args):
+    return _run_command("config", "config", args)
+
+
+def manage_sources_cmd(args):
+    return _run_command("sources", "manage_sources", args)
+
+
+def manga_cmd(args):
+    return _run_command("manga", "manga", args)
+
+
+def update_cmd(args):
+    return _run_command("update", "update", args)
+
+
+def _run_airing_downloads(args):
+    return _run_command("airing_downloads", "airing_downloads", args)
+
+
+# Kept as a patchable command namespace for callers that customize dispatch.
+airing_downloads_cmd = SimpleNamespace(airing_downloads=_run_airing_downloads)
+
+
+def run_startup_update_check() -> None:
+    from commands.update import run_startup_update_check as check
+
+    check()
+
+
+def show_version_info() -> None:
+    from commands.update import show_version_info as show
+
+    show()
+
+
+def handle_clear_cache(cache_arg) -> None:
+    from commands.cache import handle_clear_cache as clear
+
+    clear(cache_arg)
 
 
 def handle_local_library(args) -> None:
@@ -33,6 +76,8 @@ def handle_local_library(args) -> None:
 
 def show_main_menu() -> str | None:
     """Display main menu with options."""
+    from ui.components import menu
+
     options = [
         "🔍 Buscar Anime",
         "✅ Marcar episódio como assistido",
@@ -165,10 +210,12 @@ def cli() -> None:
         if conflicts:
             parser.error("airing não pode ser combinado com: " + ", ".join(conflicts))
 
-    # Configure logging early, before any other imports or operations
-    from utils.logging import configure_logging
+    # Keep parser-only commands lightweight; configure logging only after the
+    # parser has accepted an actual command.
+    from utils.logging import configure_logging, get_logger
 
     configure_logging(debug=args.debug)
+    logger = get_logger(__name__)
 
     # Monitor actions must run before startup checks, plugin loading, MPV and
     # offline AniList retries.  The systemd service is intentionally one-shot.
@@ -187,6 +234,9 @@ def cli() -> None:
     run_startup_update_check()
 
     # Load plugins once at startup
+    from scrapers import loader
+    from services.repository import rep
+
     logger.info("🔌 Carregando fontes de anime...")
     loader.load_plugins(rep.register)
     logger.info(f"✅ {len(rep.get_active_sources())} fonte(s) carregada(s).")

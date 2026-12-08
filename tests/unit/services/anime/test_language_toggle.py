@@ -196,18 +196,21 @@ class TestMenuNavigateLanguageButton:
 
     def test_menu_navigate_without_language_toggle_params(self):
         """Menu should work without language toggle parameters."""
-        with patch("ui.components.inquirer"):
+        with patch("InquirerPy.inquirer.fuzzy") as mock_fuzzy:
+            mock_fuzzy.return_value.execute = MagicMock(return_value="Option 1")
             # Should not raise even without language params
-            menu_navigate(
+            result = menu_navigate(
                 ["Option 1", "Option 2"],
                 msg="Test menu",
             )
+
+            assert result == "Option 1"
 
     def test_menu_navigate_language_button_not_shown_when_unavailable(self):
         """Language button should not appear when alternative_language_available=False."""
         # We can't directly inspect the menu options without mocking inquirer,
         # but we can verify the return value when toggled
-        with patch("ui.components.inquirer.fuzzy") as mock_fuzzy:
+        with patch("InquirerPy.inquirer.fuzzy") as mock_fuzzy:
             mock_fuzzy.return_value.execute = MagicMock(return_value="Option 1")
 
             result = menu_navigate(
@@ -222,7 +225,7 @@ class TestMenuNavigateLanguageButton:
 
     def test_menu_navigate_language_button_shown_when_available(self):
         """Language button should appear when alternative_language_available=True."""
-        with patch("ui.components.inquirer.fuzzy") as mock_fuzzy:
+        with patch("InquirerPy.inquirer.fuzzy") as mock_fuzzy:
             mock_fuzzy.return_value.execute = MagicMock(return_value="🔄 Re-buscar em Inglês")
 
             result = menu_navigate(
@@ -243,7 +246,7 @@ class TestMenuNavigateLanguageButton:
 
     def test_menu_navigate_returns_none_on_cancel(self):
         """menu_navigate should return None when user cancels."""
-        with patch("ui.components.inquirer.fuzzy") as mock_fuzzy:
+        with patch("InquirerPy.inquirer.fuzzy") as mock_fuzzy:
             mock_fuzzy.return_value.execute = MagicMock(return_value=None)
 
             result = menu_navigate(

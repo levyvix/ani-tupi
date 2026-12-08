@@ -27,6 +27,7 @@ import httpx
 from models.models import AnimeMetadata, ScrapedEpisodes
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
+    get_shared_http_client,
     http_request_with_retry,
     load_plugin,
     store_player_source,
@@ -83,6 +84,7 @@ def _gql(query: str, variables: dict) -> dict | None:
         headers=HEADERS,
         json={"query": query, "variables": variables},
         timeout=REQUEST_TIMEOUT,
+        client=get_shared_http_client(),
     )
     payload = response.json()
     if payload.get("errors"):

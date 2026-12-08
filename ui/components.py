@@ -9,8 +9,6 @@ This module consolidates menu system and loading indicators:
 import sys
 from contextlib import contextmanager
 
-from InquirerPy import inquirer  # type: ignore[import-untyped]
-from InquirerPy.separator import Separator
 from rich.console import Console
 from rich.live import Live
 from rich.panel import Panel
@@ -100,6 +98,9 @@ def menu(
         - Fuzzy search enabled by default
 
     """
+    from InquirerPy import inquirer  # type: ignore[import-untyped]
+    from InquirerPy.separator import Separator
+
     # Add "Sair" to options
     opts_copy = opts.copy()
     opts_copy.append("Sair")
@@ -199,6 +200,9 @@ def menu_navigate(
         - Fuzzy search enabled by default
 
     """
+    from InquirerPy import inquirer  # type: ignore[import-untyped]
+    from InquirerPy.separator import Separator
+
     # Add navigation options
     opts_copy = opts.copy()
 

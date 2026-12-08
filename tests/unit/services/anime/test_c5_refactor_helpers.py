@@ -108,7 +108,10 @@ class TestTryCacheHit:
         mock_rep = Mock()
 
         with (
-            patch.object(core, "get_scraper_cache", return_value=cache_data),
+            patch(
+                "services.anilist.anilist_service.get_scraper_cache",
+                return_value=cache_data,
+            ),
             patch.object(core, "rep", mock_rep),
         ):
             hit = core._try_cache_hit("dandadan")
@@ -123,7 +126,7 @@ class TestTryCacheHit:
         mock_rep = Mock()
 
         with (
-            patch.object(core, "get_scraper_cache", return_value=None),
+            patch("services.anilist.anilist_service.get_scraper_cache", return_value=None),
             patch.object(core, "rep", mock_rep),
         ):
             hit = core._try_cache_hit("unknown anime")

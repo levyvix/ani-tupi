@@ -48,10 +48,11 @@ def test_build_post_playback_options_last_episode_prioritizes_back_option():
 
 def test_select_episode_from_menu_returns_none_on_back():
     """Back from episode selection should return None, not raise/exit."""
+    ui = importlib.import_module("ui.components")
     anime_cmd = importlib.import_module("commands.anime")
     ctx = _make_ctx()
 
-    with patch.object(anime_cmd, "menu_navigate_episodes", return_value=None):
+    with patch.object(ui, "menu_navigate_episodes", return_value=None):
         selected_ctx = anime_cmd.select_episode_from_menu(ctx)
 
     assert selected_ctx is None
@@ -59,11 +60,13 @@ def test_select_episode_from_menu_returns_none_on_back():
 
 def test_select_episode_from_menu_returns_updated_context():
     """Selecting an episode should navigate to chosen index."""
+    playback = importlib.import_module("services.anime.playback_service")
+    ui = importlib.import_module("ui.components")
     anime_cmd = importlib.import_module("commands.anime")
     ctx = _make_ctx(episode_idx=0, total=3)
 
-    with patch.object(anime_cmd, "menu_navigate_episodes", return_value=2):
-        with patch.object(anime_cmd, "navigate_episodes", return_value="new_ctx") as mock_nav:
+    with patch.object(ui, "menu_navigate_episodes", return_value=2):
+        with patch.object(playback, "navigate_episodes", return_value="new_ctx") as mock_nav:
             selected_ctx = anime_cmd.select_episode_from_menu(ctx)
 
     assert selected_ctx == "new_ctx"
@@ -72,7 +75,7 @@ def test_select_episode_from_menu_returns_updated_context():
 
 def test_build_episode_sources_keeps_fast_path_and_fallback_sources():
     """Fast-path URL should not suppress repository fallback sources."""
-    anime_cmd = importlib.import_module("commands.anime")
+    playback = importlib.import_module("services.anime.playback_service")
     url_result = SimpleNamespace(
         success=True,
         player_url="https://cdn.example.com/ep8.m3u8",
@@ -80,7 +83,7 @@ def test_build_episode_sources_keeps_fast_path_and_fallback_sources():
     )
 
     with patch.object(
-        anime_cmd.rep,
+        playback.rep,
         "get_all_episode_sources",
         return_value=[
             ("https://animefire.example/ep8", "animefire"),
@@ -89,14 +92,14 @@ def test_build_episode_sources_keeps_fast_path_and_fallback_sources():
         ],
     ):
         with patch.object(
-            anime_cmd.rep,
+            playback.rep,
             "search_player_from_page",
             side_effect=[
                 ["https://animesdigital.cdn/ep8.m3u8", "https://animesdigital.cdn/ep8-blogger.mp4"],
                 ["https://anitube.cdn/ep8.m3u8"],
             ],
         ) as mock_extract:
-            sources = anime_cmd.build_episode_sources("Kami no Shizuku", 8, url_result)
+            sources = playback.build_episode_sources("Kami no Shizuku", 8, url_result)
 
     assert sources == [
         ("https://cdn.example.com/ep8.m3u8", "animefire", None),

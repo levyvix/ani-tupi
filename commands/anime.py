@@ -9,42 +9,29 @@ This module handles:
 This is a thin coordinator that delegates all business logic to services.
 """
 
-from pathlib import Path
-
 from commands._shared import build_nav_options, is_next, is_prev, is_replay
-from services.anime import (
-    offer_sequel_and_continue,
-    search_anime_flow,
-    switch_anime_source,
-)
-from services.core.history_service import mark_episode_watched, save_history
-from services.repository import rep
-from services.anime.download_service import AnimeDownloadService
-from utils.logging import get_logger
-from services.anime.playback_service import (
-    PlaybackContext,
-    build_episode_sources,
-    get_episode_url_and_source,
-    navigate_episodes,
-    play_episode_with_fallback,
-    prepare_playback_from_history,
-    prepare_playback_from_search,
-    probe_url_playable,
-    sync_progress_to_anilist,
-)
-from ui.components import (
-    loading,
-    menu_navigate,
-    menu_navigate_episodes,
-    pause,
-    show_error,
-    show_info,
-    show_warning,
-)
-from utils.video_player import VideoPlayer
-from utils.range_parser import parse_episode_range, RangeParseError
+from typing import TYPE_CHECKING
 
-logger = get_logger(__name__)
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from services.anime.playback_service import PlaybackContext
+
+
+class _LazyLogger:
+    """Resolve application logging only when the command actually runs."""
+
+    _logger = None
+
+    def __getattr__(self, name: str):
+        if self._logger is None:
+            from utils.logging import get_logger
+
+            self._logger = get_logger(__name__)
+        return getattr(self._logger, name)
+
+
+logger = _LazyLogger()
 
 
 def episode_index(episode_number: int, total_episodes: int) -> int:
@@ -84,8 +71,11 @@ def select_episode_from_menu(ctx: "PlaybackContext") -> "PlaybackContext | None"
         Updated PlaybackContext when episode is selected.
         None when user chooses to go back from episode selection.
     """
+    from services.anime.playback_service import navigate_episodes
+    from ui.components import menu_navigate_episodes
+
     episode_idx = menu_navigate_episodes(list(ctx.episode_list))
-    if episode_idx is None:
+    if not isinstance(episode_idx, int):
         return None
 
     return navigate_episodes(ctx, "choose", episode_idx)
@@ -100,6 +90,10 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
         ctx: Current playback context
         args: Command-line arguments
     """
+    from services.anime.download_service import AnimeDownloadService
+    from ui.components import loading
+    from utils.range_parser import RangeParseError, parse_episode_range
+
     logger.info("📥 Baixar episódios para assistir depois")
     logger.info(f"   Anime: {ctx.anime_title}")
     logger.info(f"   Total de episódios: {ctx.num_episodes}")
@@ -193,6 +187,10 @@ def handle_post_playback_confirmation(
     Returns:
         True if user confirmed watching until end, False otherwise
     """
+    from services.anime.playback_service import sync_progress_to_anilist
+    from services.core.history_service import save_history
+    from ui.components import menu_navigate, show_info
+
     # Ask if watched until the end
     confirm_options = ["✅ Sim, assisti até o final", "❌ Não, parei antes."]
     confirm = menu_navigate(
@@ -301,17 +299,24 @@ def anime(args) -> None:
     """
     # Variables for AniList integration and source tracking
     source = None
+    from services.repository import rep
+    from services.anime.search_service import search_anime_flow
 
     # If command-line args provided, use them; otherwise handled by main menu
     if args.query or args.continue_watching:
         if args.continue_watching:
             # Prepare playback context from history
+            from services.anime.playback_service import prepare_playback_from_history
+
             ctx = prepare_playback_from_history()
             if ctx is None:
                 return
 
             # Handle -e flag override for continue watching
             if hasattr(args, "episode") and args.episode is not None:
+                from services.anime.playback_service import prepare_playback_from_search
+                from ui.components import show_error
+
                 episode_list = rep.get_episode_list(ctx.anime_title)
                 total_episodes = len(episode_list)
 
@@ -341,6 +346,8 @@ def anime(args) -> None:
                 return
 
             # Prepare playback context from search results
+            from services.anime.playback_service import prepare_playback_from_search
+
             ctx = prepare_playback_from_search(selected_anime, episode_idx, source)
             if ctx is None:
                 return
@@ -353,6 +360,8 @@ def anime(args) -> None:
 
         # Handle -e flag for episode specification
         if hasattr(args, "episode") and args.episode is not None:
+            from ui.components import show_error
+
             episode_list = rep.get_episode_list(selected_anime)
             total_episodes = len(episode_list)
 
@@ -367,11 +376,15 @@ def anime(args) -> None:
                 return
 
         # Prepare playback context from search results
+        from services.anime.playback_service import prepare_playback_from_search
+
         ctx = prepare_playback_from_search(selected_anime, episode_idx, source)
         if ctx is None:
             return
 
     if getattr(args, "mark_watched", False):
+        from services.core.history_service import mark_episode_watched
+
         mark_episode_watched(
             anime=ctx.anime_title,
             episode_idx=ctx.episode_idx,
@@ -382,6 +395,24 @@ def anime(args) -> None:
         )
         logger.info(f"✅ Episódio {ctx.episode_idx + 1} marcado como assistido.")
         return
+
+    from services.anime.playback_service import (
+        PlaybackContext,
+        build_episode_sources,
+        get_episode_url_and_source,
+        navigate_episodes,
+        play_episode_with_fallback,
+        probe_url_playable,
+    )
+    from ui.components import (
+        loading,
+        menu_navigate,
+        pause,
+        show_error,
+        show_info,
+        show_warning,
+    )
+    from utils.video_player import VideoPlayer
 
     # Display AniList discovery info if found
     if ctx.anilist_title:
@@ -590,6 +621,8 @@ def anime(args) -> None:
 
         # Check for sequels when last episode is watched and confirmed
         if confirmed and ctx.anilist_id and final_episode == ctx.num_episodes:
+            from services.anime import offer_sequel_and_continue
+
             if offer_sequel_and_continue(ctx.anilist_id, args):
                 return  # Sequel started, exit this flow
 
@@ -629,6 +662,9 @@ def anime(args) -> None:
                 continue  # Stay in action layer
 
             if selected_opt == "🔄 Trocar fonte":
+                from services.anime import switch_anime_source
+                from services.anime.playback_service import prepare_playback_from_search
+
                 result = switch_anime_source(ctx.anime_title, args, ctx.anilist_id)
                 new_anime, new_episode_idx = result
                 if new_anime and new_episode_idx is not None:
