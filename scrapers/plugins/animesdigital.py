@@ -558,7 +558,11 @@ class AnimesDigital:
             # selected episode's media URL. Resolve the matching Blogger token
             # first and retain the proxy/other iframe only as fallbacks.
             soup = BeautifulSoup(html_content, "html.parser")
-            iframe_urls = [iframe.get("src", "") for iframe in soup.find_all("iframe", src=True)]
+            iframe_urls = []
+            for iframe in soup.find_all("iframe"):
+                iframe_url = iframe.get("src")
+                if isinstance(iframe_url, str):
+                    iframe_urls.append(iframe_url)
             proxy_urls = [
                 iframe_url
                 for iframe_url in iframe_urls

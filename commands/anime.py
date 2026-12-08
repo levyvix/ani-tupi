@@ -10,6 +10,12 @@ This is a thin coordinator that delegates all business logic to services.
 """
 
 from commands._shared import build_nav_options, is_next, is_prev, is_replay
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from services.anime.playback_service import PlaybackContext
 
 
 class _LazyLogger:

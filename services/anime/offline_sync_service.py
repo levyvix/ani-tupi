@@ -12,8 +12,12 @@ Architecture:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from models.config import get_data_path, settings
+
+if TYPE_CHECKING:
+    from models.models import OfflineSyncQueue
 
 __all__ = [
     "add_to_queue",
