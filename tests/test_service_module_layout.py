@@ -5,8 +5,9 @@ Three rules, checked by walking the AST of every module under ``services/``:
 1. Every service module declares its public API through ``__all__``.
 2. No module imports a ``_``-prefixed symbol from another ``services/`` module.
    A helper needed outside its own module must be promoted to a public name.
-3. No ``__init__.py`` under ``services/`` defines a function or a class at the
-   top level. Package inits hold a docstring and re-exports, nothing else.
+3. Anime, AniList, and manga package ``__init__.py`` files expose lazy
+   re-exports through ``__all__`` and ``__getattr__`` without importing service
+   implementations eagerly. Other service package layouts remain unchanged.
 
 Without this guard all three rules are conventions that erode on the next feature.
 """
@@ -15,6 +16,7 @@ import ast
 from pathlib import Path
 
 SERVICES_ROOT = Path(__file__).resolve().parent.parent / "services"
+LAZY_EXPORT_PACKAGES = {"services.anime", "services.anilist", "services.manga"}
 
 
 def _service_modules() -> list[Path]:
@@ -93,18 +95,52 @@ def test_no_private_symbol_crosses_a_service_module_boundary():
     )
 
 
-def test_service_package_inits_hold_no_logic():
+def test_service_package_inits_use_lazy_reexports():
     violations: list[str] = []
 
     for path in SERVICES_ROOT.rglob("__init__.py"):
-        for node in _parse(path).body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                violations.append(
-                    f"{path.relative_to(SERVICES_ROOT.parent)} defines {node.name!r} "
-                    f"at line {node.lineno}"
-                )
+        tree = _parse(path)
+        module_name = _module_name(path)
+        definitions = [
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        ]
+        unexpected_definitions = [
+            node
+            for node in definitions
+            if not isinstance(node, ast.FunctionDef) or node.name != "__getattr__"
+        ]
+        if unexpected_definitions:
+            violations.extend(
+                f"{path.relative_to(SERVICES_ROOT.parent)} defines {node.name!r} at line {node.lineno}"
+                for node in unexpected_definitions
+            )
+
+        if module_name not in LAZY_EXPORT_PACKAGES:
+            continue
+
+        if not _declares_all(tree):
+            violations.append(f"{path.relative_to(SERVICES_ROOT.parent)} does not declare __all__")
+        if not any(
+            isinstance(node, ast.FunctionDef) and node.name == "__getattr__" for node in definitions
+        ):
+            violations.append(
+                f"{path.relative_to(SERVICES_ROOT.parent)} does not provide lazy re-exports"
+            )
+        eager_service_imports = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.module.startswith(("services.", "utils."))
+        ]
+        if eager_service_imports:
+            violations.append(
+                f"{path.relative_to(SERVICES_ROOT.parent)} imports implementation modules eagerly"
+            )
 
     assert not violations, (
-        "Package __init__.py files under services/ must contain only a "
-        "docstring and re-exports:\n  " + "\n  ".join(violations)
+        "Service package __init__.py files must keep implementation imports lazy:\n  "
+        + "\n  ".join(violations)
     )

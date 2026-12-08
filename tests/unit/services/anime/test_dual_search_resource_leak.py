@@ -11,6 +11,7 @@ from concurrent.futures import Future
 import pytest
 
 import services.anime.search_service as search_mod
+import concurrent.futures
 
 
 class _InlineExecutor:
@@ -38,7 +39,7 @@ class _InlineExecutor:
 
 def test_dual_search_happy_path(monkeypatch):
     """Both workers succeed: results are combined and returned."""
-    monkeypatch.setattr(search_mod, "ProcessPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _InlineExecutor)
     monkeypatch.setattr(
         search_mod,
         "_parallel_contextual_search_worker",
@@ -63,7 +64,7 @@ def test_dual_search_happy_path(monkeypatch):
 
 def test_dual_search_propagates_worker_error(monkeypatch):
     """If one worker raises, the error propagates and the call returns promptly."""
-    monkeypatch.setattr(search_mod, "ProcessPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _InlineExecutor)
 
     def flaky_worker(used, orig):
         if used == "user":

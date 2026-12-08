@@ -12,12 +12,10 @@ This is a thin coordinator that delegates all business logic to services.
 from commands._shared import build_nav_options, is_next, is_prev, is_replay
 from typing import TYPE_CHECKING
 
-from services.repository import rep
-
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from services.anime.playback_service import EpisodePlaybackResult, PlaybackContext
+    from services.anime.playback_service import PlaybackContext
 
 
 class _LazyLogger:
@@ -34,40 +32,6 @@ class _LazyLogger:
 
 
 logger = _LazyLogger()
-
-
-def menu_navigate_episodes(episodes: list[int] | list[str]) -> int | str | None:
-    """Lazy UI adapter retained as a patchable command dependency."""
-    from ui.components import menu_navigate_episodes as navigate
-
-    return navigate(episodes)  # type: ignore[arg-type]
-
-
-def navigate_episodes(
-    ctx: "PlaybackContext", action: str, target_idx: int | None = None
-) -> "PlaybackContext":
-    """Lazy playback adapter retained as a patchable command dependency."""
-    from services.anime.playback_service import navigate_episodes as navigate
-
-    return navigate(ctx, action, target_idx)
-
-
-def build_episode_sources(
-    anime_title: str,
-    episode: int,
-    url_result: "EpisodePlaybackResult",
-    *,
-    include_source_context: bool = False,
-) -> list[tuple[str, str, str | None]]:
-    """Lazy playback source adapter retained as a patchable command API."""
-    from services.anime.playback_service import build_episode_sources as build
-
-    return build(
-        anime_title,
-        episode,
-        url_result,
-        include_source_context=include_source_context,
-    )
 
 
 def episode_index(episode_number: int, total_episodes: int) -> int:
@@ -107,6 +71,9 @@ def select_episode_from_menu(ctx: "PlaybackContext") -> "PlaybackContext | None"
         Updated PlaybackContext when episode is selected.
         None when user chooses to go back from episode selection.
     """
+    from services.anime.playback_service import navigate_episodes
+    from ui.components import menu_navigate_episodes
+
     episode_idx = menu_navigate_episodes(list(ctx.episode_list))
     if not isinstance(episode_idx, int):
         return None
@@ -332,6 +299,7 @@ def anime(args) -> None:
     """
     # Variables for AniList integration and source tracking
     source = None
+    from services.repository import rep
     from services.anime.search_service import search_anime_flow
 
     # If command-line args provided, use them; otherwise handled by main menu
@@ -430,6 +398,7 @@ def anime(args) -> None:
 
     from services.anime.playback_service import (
         PlaybackContext,
+        build_episode_sources,
         get_episode_url_and_source,
         navigate_episodes,
         play_episode_with_fallback,
