@@ -24,6 +24,7 @@ import re
 import unicodedata
 from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 
 import httpx
 
@@ -44,6 +45,12 @@ BASE_URL = "https://otakulogia.com"
 API_URL = "https://api.otakulogia.com/graphql"
 REQUEST_TIMEOUT = 20
 SEARCH_RESULT_LIMIT = 20
+# Token fallback bounds: a normalized prefix such as "re zero" misses the API
+# even when "zero" finds the catalog, but token searches can be broader than
+# the user asked for, so both the attempts and the catalogs we expand are capped.
+TOKEN_SEARCH_LIMIT = 2
+TOKEN_CATALOG_LIMIT = 5
+TOKEN_MIN_LENGTH = 3
 
 HEADERS = {
     **DEFAULT_HEADERS,
@@ -225,6 +232,114 @@ def _slugify_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
 
 
+def _normalized_words(text: str) -> str:
+    """Casefold and strip accents, keeping only words for similarity ranking."""
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return " ".join(re.findall(r"[a-z0-9]+", ascii_text.casefold()))
+
+
+def _token_candidates(query: str) -> list[str]:
+    """Return at most two long-enough query tokens, longest first."""
+    seen: set[str] = set()
+    tokens = []
+    for raw in query.split():
+        token = re.sub(r"^\W+|\W+$", "", raw)
+        if len(token) < TOKEN_MIN_LENGTH or token.casefold() in seen:
+            continue
+        seen.add(token.casefold())
+        tokens.append(token)
+    tokens.sort(key=len, reverse=True)
+    return tokens[:TOKEN_SEARCH_LIMIT]
+
+
+def _catalogs_from_items(items: list | None) -> list[tuple[str, str, str]]:
+    """Extract usable ``(cid, slug, title)`` catalogs from search items."""
+    catalogs: list[tuple[str, str, str]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        cid = item.get("upstreamCid")
+        title = str(item.get("name") or "").strip()
+        slug = str(item.get("slug") or "").strip()
+        if not cid or int(cid) <= 0 or not title or not slug:
+            continue
+        catalogs.append((str(cid), slug, title))
+    return catalogs
+
+
+def _rank_catalogs(catalogs: list[tuple[str, str, str]], query: str) -> list[tuple[str, str, str]]:
+    """Order token results by title similarity to the original query."""
+    query_text = _normalized_words(query)
+    query_words = set(query_text.split())
+
+    def score(catalog: tuple[str, str, str]) -> float:
+        title_text = _normalized_words(catalog[2])
+        similarity = SequenceMatcher(None, query_text, title_text).ratio()
+        if query_words and query_words <= set(title_text.split()):
+            similarity += 0.5
+        return similarity
+
+    return sorted(catalogs, key=score, reverse=True)
+
+
+def _search_catalogs(query: str) -> list[tuple[str, str, str]]:
+    """Run one ``searchAnimes`` call and return its usable catalogs."""
+    data = _gql(
+        SEARCH_ANIMES_QUERY,
+        {"input": {"query": query, "limit": SEARCH_RESULT_LIMIT}},
+    )
+    items = ((data or {}).get("searchAnimes") or {}).get("items") or []
+    return _catalogs_from_items(items)
+
+
+def _token_fallback_catalogs(query: str) -> list[tuple[str, str, str]]:
+    """Retry an empty search with up to two query tokens, best matches first."""
+    for token in _token_candidates(query):
+        try:
+            catalogs = _search_catalogs(token)
+        except (httpx.HTTPError, TypeError, ValueError) as exc:
+            logger.debug(f"Otakulogia token search failed for {token!r}: {exc}")
+            continue
+        if not catalogs:
+            continue
+
+        ranked_catalogs = _rank_catalogs(catalogs, query)
+        deduped: list[tuple[str, str, str]] = []
+        seen_cids: set[str] = set()
+        for catalog in ranked_catalogs:
+            if catalog[0] in seen_cids:
+                continue
+            seen_cids.add(catalog[0])
+            deduped.append(catalog)
+
+        logger.debug(f"Otakulogia search used token {token!r} for {query!r}")
+        return deduped[:TOKEN_CATALOG_LIMIT]
+    return []
+
+
+def _expand_catalogs(catalogs: list[tuple[str, str, str]]) -> list[AnimeMetadata]:
+    """Expand each catalog into seasons, resolving them in parallel.
+
+    A catalog that still raises unexpectedly is skipped instead of discarding
+    the results already collected from the other catalogs.
+    """
+    results: list[AnimeMetadata] = []
+    if not catalogs:
+        return results
+
+    with ThreadPoolExecutor(max_workers=min(len(catalogs), 8)) as executor:
+        futures = [
+            executor.submit(context.run, _metadata_from_catalog, *catalog)
+            for context, catalog in zip((copy_context() for _ in catalogs), catalogs, strict=True)
+        ]
+        for future in futures:
+            try:
+                results.extend(future.result())
+            except Exception as exc:
+                logger.debug(f"Otakulogia catalogue expansion failed: {exc}")
+    return results
+
+
 def _metadata_from_catalog(cid: str, slug: str, title: str) -> list[AnimeMetadata]:
     """Resolve the seasons of one searched catalog through the catalog API.
 
@@ -275,38 +390,25 @@ class Otakulogia:
     base_url = BASE_URL
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
-        """Search catalogs through ``searchAnimes`` and expand each into seasons."""
-        results: list[AnimeMetadata] = []
-        try:
-            data = _gql(
-                SEARCH_ANIMES_QUERY,
-                {"input": {"query": query, "limit": SEARCH_RESULT_LIMIT}},
-            )
-            items = ((data or {}).get("searchAnimes") or {}).get("items") or []
-            catalogs: list[tuple[str, str, str]] = []
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                cid = item.get("upstreamCid")
-                title = str(item.get("name") or "").strip()
-                slug = str(item.get("slug") or "").strip()
-                if not cid or int(cid) <= 0 or not title or not slug:
-                    continue
-                catalogs.append((str(cid), slug, title))
+        """Search catalogs through ``searchAnimes`` and expand each into seasons.
 
-            if catalogs:
-                with ThreadPoolExecutor(max_workers=min(len(catalogs), 8)) as executor:
-                    futures = [
-                        executor.submit(context.run, _metadata_from_catalog, *catalog)
-                        for context, catalog in zip(
-                            (copy_context() for _ in catalogs), catalogs, strict=True
-                        )
-                    ]
-                    for future in futures:
-                        results.extend(future.result())
+        An empty search tries the exact slug first: it resolves the requested
+        title in a couple of calls, while the token fallback can surface
+        unrelated catalogs that share a word with the query.
+        """
+        catalogs: list[tuple[str, str, str]] = []
+        try:
+            catalogs = _search_catalogs(query)
         except (httpx.HTTPError, TypeError, ValueError) as exc:
             logger.debug(f"Otakulogia search_anime failed for {query!r}: {exc}")
-        return results or _metadata_from_slug_search(query)
+
+        if not catalogs:
+            slug_results = _metadata_from_slug_search(query)
+            if slug_results:
+                return slug_results
+            catalogs = _token_fallback_catalogs(query)
+
+        return _expand_catalogs(catalogs)
 
     def _pick_temporada(self, cid: str, requested_season: int | None) -> tuple[int | None, int]:
         """Return ``(tid, season)`` for the catalog, honoring a requested season.
