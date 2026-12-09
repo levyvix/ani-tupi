@@ -75,6 +75,32 @@ _EP_NUM_RE = re.compile(r"\bEP\.?\s*(\d+)", re.IGNORECASE)
 _SEASON_NAME_RE = re.compile(r"(?:temporada|\bt)\s*0*(\d+)", re.IGNORECASE)
 _PART_NAME_RE = re.compile(r"\bparte\s+([ivx]+|\d+)\b", re.IGNORECASE)
 
+# SearchInput.searchText is validated against ^[\p{L}\p{N}\s'.:,-]+$: letters,
+# numbers, whitespace and this punctuation. Anything else rejects the query.
+_ALLOWED_PUNCTUATION = frozenset("'.:,-")
+
+
+def _sanitize_search_text(text: str) -> str:
+    """Normalize free text to the character set accepted by ``SearchVideo``.
+
+    Characters outside letters, numbers, whitespace and
+    ``_ALLOWED_PUNCTUATION`` become spaces (titles such as ``Fate/stay night``
+    would otherwise be rejected by the API), and whitespace runs collapse.
+    Accented letters survive because they are normalized to NFC first.
+
+    Args:
+        text: Raw user query.
+
+    Returns:
+        The sanitized search text, possibly empty.
+    """
+    normalized = unicodedata.normalize("NFC", text)
+    cleaned = "".join(
+        char if char.isalnum() or char.isspace() or char in _ALLOWED_PUNCTUATION else " "
+        for char in normalized
+    )
+    return " ".join(cleaned.split())
+
 
 def _gql(query: str, variables: dict) -> dict | None:
     """Execute a GraphQL query, returning the ``data`` object (or None)."""
@@ -298,12 +324,15 @@ class Otakulogia:
             return []
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
-        if len(query) > LEGACY_SEARCH_MAX_LENGTH:
-            return _metadata_from_slug_search(query)
+        search_text = _sanitize_search_text(query)
+        if not search_text:
+            return []
+        if len(search_text) > LEGACY_SEARCH_MAX_LENGTH:
+            return _metadata_from_slug_search(search_text)
 
         results: list[AnimeMetadata] = []
         try:
-            data = _gql(SEARCH_QUERY, {"input": {"searchText": query}})
+            data = _gql(SEARCH_QUERY, {"input": {"searchText": search_text}})
             catalogs: list[tuple[str, str]] = []
             for entry in _unwrap((data or {}).get("SearchVideo")):
                 cid = entry.get("cid")
@@ -336,7 +365,7 @@ class Otakulogia:
                         results.append(_temporada_entry(cid, title, temp))
         except httpx.HTTPError as exc:
             logger.debug(f"Otakulogia search_anime failed for {query!r}: {exc}")
-        return results or _metadata_from_slug_search(query)
+        return results or _metadata_from_slug_search(search_text)
 
     def _pick_temporada(self, cid: str, requested_season: int | None) -> tuple[int | None, int]:
         """Return ``(tid, season)`` for the catalog, honoring a requested season.
