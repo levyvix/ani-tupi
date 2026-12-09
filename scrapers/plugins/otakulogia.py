@@ -243,7 +243,7 @@ def _token_candidates(query: str) -> list[str]:
     seen: set[str] = set()
     tokens = []
     for raw in query.split():
-        token = raw.strip()
+        token = re.sub(r"^\W+|\W+$", "", raw)
         if len(token) < TOKEN_MIN_LENGTH or token.casefold() in seen:
             continue
         seen.add(token.casefold())
@@ -318,7 +318,11 @@ def _token_fallback_catalogs(query: str) -> list[tuple[str, str, str]]:
 
 
 def _expand_catalogs(catalogs: list[tuple[str, str, str]]) -> list[AnimeMetadata]:
-    """Expand each catalog into seasons, resolving them in parallel."""
+    """Expand each catalog into seasons, resolving them in parallel.
+
+    A catalog that still raises unexpectedly is skipped instead of discarding
+    the results already collected from the other catalogs.
+    """
     results: list[AnimeMetadata] = []
     if not catalogs:
         return results
@@ -329,7 +333,10 @@ def _expand_catalogs(catalogs: list[tuple[str, str, str]]) -> list[AnimeMetadata
             for context, catalog in zip((copy_context() for _ in catalogs), catalogs, strict=True)
         ]
         for future in futures:
-            results.extend(future.result())
+            try:
+                results.extend(future.result())
+            except Exception as exc:
+                logger.debug(f"Otakulogia catalogue expansion failed: {exc}")
     return results
 
 
@@ -383,7 +390,12 @@ class Otakulogia:
     base_url = BASE_URL
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
-        """Search catalogs through ``searchAnimes`` and expand each into seasons."""
+        """Search catalogs through ``searchAnimes`` and expand each into seasons.
+
+        An empty search tries the exact slug first: it resolves the requested
+        title in a couple of calls, while the token fallback can surface
+        unrelated catalogs that share a word with the query.
+        """
         catalogs: list[tuple[str, str, str]] = []
         try:
             catalogs = _search_catalogs(query)
@@ -391,14 +403,12 @@ class Otakulogia:
             logger.debug(f"Otakulogia search_anime failed for {query!r}: {exc}")
 
         if not catalogs:
+            slug_results = _metadata_from_slug_search(query)
+            if slug_results:
+                return slug_results
             catalogs = _token_fallback_catalogs(query)
 
-        results: list[AnimeMetadata] = []
-        try:
-            results = _expand_catalogs(catalogs)
-        except (httpx.HTTPError, TypeError, ValueError) as exc:
-            logger.debug(f"Otakulogia catalog expansion failed for {query!r}: {exc}")
-        return results or _metadata_from_slug_search(query)
+        return _expand_catalogs(catalogs)
 
     def _pick_temporada(self, cid: str, requested_season: int | None) -> tuple[int | None, int]:
         """Return ``(tid, season)`` for the catalog, honoring a requested season.
