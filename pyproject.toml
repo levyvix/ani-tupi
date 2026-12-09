@@ -64,9 +64,15 @@ dev = [
 packages = ["."]
 sources = ["."]
 
+[tool.hatch.build]
+# Agent instructions stay in the repository; they are not distribution payload.
+exclude = ["/.agents", "/.claude", "/.cursor", "/.github/copilot-instructions.md"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Vendored agent skills are reference material, not application code.
+extend-exclude = [".agents", ".claude", ".cursor"]
 
 [tool.ruff.lint]
 # Ignore less critical rules for this codebase
@@ -166,6 +172,8 @@ type = "github"
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
+# Vendored agent skills are reference material, not application code.
+exclude = [".agents", ".claude", ".cursor"]
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
 reportOptionalMemberAccess = false
@@ -181,3 +189,7 @@ reportIndexIssue = false
 reportAssignmentType = false
 reportUnusedVariable = false
 reportUnusedImport = false
+
+[tool.deptry]
+# Vendored agent skills import optional tooling (playwright, curl_cffi) by design.
+extend_exclude = ["\\.agents", "\\.claude", "\\.cursor"]
