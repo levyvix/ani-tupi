@@ -62,16 +62,17 @@ def load(register) -> None:
 | Pooled client (keep-alive) | `get_shared_http_client()` | same |
 | Coherent default headers (Firefox 126, pt-BR) | `DEFAULT_HEADERS` | same |
 | Cloudflare challenge detection | `CloudflareChallengeError` (403 + `cf-mitigated: challenge`) | same |
-| Validate a page by content, browser only as fallback | `fetch_html(url, marker=..., headers=...)` (PR #187) | same |
+| Validate a page by content, browser only as fallback | `fetch_html(url, marker=..., headers=...)` | same |
 | Add a playback candidate (dedupes, keeps order) | `store_player_source(container, event, url)` | same |
 | Extract anivideo HLS | `extract_anivideo_hls(html)` | same |
 | Resolve a Blogger token | `resolve_blogger_token(token)` | `scrapers/core/blogger_resolver.py` |
 | Browser fallback with stealth options | `SeleniumWebDriver(user_agent=...)` as context manager | `scrapers/core/selenium_driver.py` |
-| Wait for a media URL instead of sleeping | `wait_for_media_url(driver, pattern, timeout=..., event=...)` (PR #188) | `scrapers/core/media_wait.py` |
+| Wait for a media URL instead of sleeping | `wait_for_media_url(driver, pattern, timeout=..., event=...)` | `scrapers/core/media_wait.py` |
 | Search budget | `use_search_deadline`, `bounded_timeout`, `remaining_search_time`, `sleep_with_search_deadline` | `scrapers/core/search_deadline.py` |
 
-If `fetch_html` / `wait_for_media_url` are not in your checkout yet (they landed
-in PRs #187/#188), implement the same pattern locally and keep it small.
+Prefer `fetch_html` over a hand-rolled HTTP → browser fallback, and
+`wait_for_media_url` over fixed sleeps: both already implement the marker check
+and the event-driven wait described above.
 
 ## Deadline and threading
 
