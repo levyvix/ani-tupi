@@ -6,6 +6,8 @@ Used for improving search accuracy and handling title variations.
 
 import re
 
+from utils.title_normalization import normalize_title_text
+
 
 def normalize_title_for_search(title: str) -> str:
     """Normalize anime title for search operations.
@@ -45,15 +47,12 @@ def normalize_title_for_search(title: str) -> str:
 def normalize_title_for_filter(text: str) -> str:
     """Normalize a title for filtering/similarity comparisons.
 
-    Lowercases the text, maps multiplication signs to the ASCII letter ``x``,
-    replaces a fixed set of punctuation separators with spaces, and collapses
-    whitespace. This is the canonical normalization used for search filtering
-    and fuzzy ranking across the codebase.
-
-    Multiplication signs (``×``, ``✕``, ``✖``, ``╳``) are common in catalog
-    titles such as "HUNTER × HUNTER" while users type the ASCII ``x``. Mapping
-    them to ``" x "`` keeps both spellings comparable. A plain asterisk is left
-    untouched because it is meaningful in some titles.
+    Delegates the character-level rules to
+    :func:`utils.title_normalization.normalize_title_text`: lowercasing,
+    multiplication-sign folding, separator replacement, and whitespace
+    collapsing. The compatibility switches keep the legacy output identical
+    apart from multiplication signs; the follow-up migration will align this
+    layer with the canonical defaults.
 
     Args:
         text: Raw title or query string
@@ -65,12 +64,13 @@ def normalize_title_for_filter(text: str) -> str:
         "Jujutsu--Kaisen: Season 2!" -> "jujutsu kaisen season 2"
         "HUNTER × HUNTER" -> "hunter x hunter"
     """
-    text = text.lower()
-    for sign in ("×", "✕", "✖", "╳"):
-        text = text.replace(sign, " x ")
-    for char in ["-", ":", ",", "(", ")", "!", "?", ".", "–", "—"]:
-        text = text.replace(char, " ")
-    return " ".join(text.split())
+    return normalize_title_text(
+        text,
+        keep_apostrophes=True,
+        strip_accents=False,
+        normalize_apostrophes=False,
+        symbol_separators=False,
+    )
 
 
 def clean_title_for_display(title: str) -> str:

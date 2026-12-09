@@ -21,6 +21,7 @@ __all__ = [
     "normalize_anime_title",
     "normalize_search_cache_key",
     "normalize_title_for_dedup",
+    "normalize_title_text",
     "roman_to_int",
     "signatures_merge",
 ]
@@ -28,6 +29,95 @@ __all__ = [
 
 def _normalize_apostrophes(text: str) -> str:
     return text.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
+
+
+# Character-level rules shared by the semantic title normalizers. The
+# compatibility switches exist because this base is being adopted in stages:
+# ``normalize_title_for_filter`` keeps its legacy character handling for now,
+# while future migrations can use the canonical defaults.
+_APOSTROPHES = ("’", "‘", "ʼ")
+_MULTIPLICATION_SIGNS = ("×", "✕", "✖", "╳")
+# Separators already normalized by the filter today. A plain asterisk is
+# deliberately absent: it is meaningful in some titles and not a safe separator.
+_FILTER_SEPARATORS = ("-", ":", ",", "(", ")", "!", "?", ".", "–", "—")
+# Extra symbol separators applied by the canonical rule set.
+_SYMBOL_SEPARATORS = ("|", "/", "\\")
+
+
+def normalize_title_text(
+    text: str,
+    *,
+    keep_apostrophes: bool = False,
+    strip_accents: bool = True,
+    normalize_apostrophes: bool = True,
+    symbol_separators: bool = True,
+) -> str:
+    """Apply the shared character-level title normalization.
+
+    This is the single owner of character rules: apostrophes, accents,
+    multiplication signs, separator punctuation, case, and whitespace. Semantic
+    layers (search, dedup, filtering) decide *which* rules they want through the
+    keyword switches; they must not reimplement the rules themselves.
+
+    Contract (canonical defaults):
+
+    - Typographic apostrophes (``’``, ``‘``, ``ʼ``) become ``'``; they are kept
+      only when ``keep_apostrophes=True``.
+    - NFKD decomposition removes accents (``Pokémon`` → ``pokemon``).
+    - ``×`` (U+00D7), ``✕`` (U+2715), ``✖`` (U+2716) and ``╳`` (U+2573)
+      become ``" x "``, including when the raw text has no spaces around them
+      (``HUNTER×HUNTER`` → ``hunter x hunter``).
+    - The filter separator set (``- : , ( ) ! ? . – —``) always becomes spaces;
+      ``| / \\`` do too when ``symbol_separators=True``.
+    - The result is lowercased, whitespace-collapsed, and stripped.
+
+    Compatibility switches exist only for the staged migration of
+    :func:`utils.title_utils.normalize_title_for_filter`, whose legacy output
+    must stay identical apart from multiplication signs. New callers should use
+    the defaults.
+
+    Args:
+        text: Raw title or query string
+        keep_apostrophes: Keep apostrophes instead of dropping them
+        strip_accents: Apply NFKD and remove combining marks
+        normalize_apostrophes: Fold typographic apostrophes to ``'``
+        symbol_separators: Also replace ``|``, ``/`` and ``\\`` with spaces
+
+    Returns:
+        Normalized title text
+
+    Examples:
+        >>> normalize_title_text("Jujutsu--Kaisen: Season 2!")
+        'jujutsu kaisen season 2'
+        >>> normalize_title_text("Hell's Paradise")
+        'hells paradise'
+        >>> normalize_title_text("Hell's Paradise", keep_apostrophes=True)
+        "hell's paradise"
+        >>> normalize_title_text("Pokémon")
+        'pokemon'
+        >>> normalize_title_text("HUNTER×HUNTER")
+        'hunter x hunter'
+        >>> normalize_title_text("Fate/Zero")
+        'fate zero'
+    """
+    if normalize_apostrophes:
+        text = _normalize_apostrophes(text)
+    if not keep_apostrophes:
+        for apostrophe in _APOSTROPHES + ("'",):
+            text = text.replace(apostrophe, "")
+
+    if strip_accents:
+        text = unicodedata.normalize("NFKD", text)
+        text = "".join(character for character in text if unicodedata.category(character) != "Mn")
+
+    for sign in _MULTIPLICATION_SIGNS:
+        text = text.replace(sign, " x ")
+
+    separators = _FILTER_SEPARATORS + (_SYMBOL_SEPARATORS if symbol_separators else ())
+    for separator in separators:
+        text = text.replace(separator, " ")
+
+    return " ".join(text.lower().split())
 
 
 _DUB_MARKERS = ("dublado", "dub", "dubbed")
