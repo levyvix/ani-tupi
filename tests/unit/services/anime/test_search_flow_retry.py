@@ -146,6 +146,117 @@ def test_no_alternate_title_keeps_two_searches(monkeypatch):
     assert len(calls) <= MAX_SCRAPER_SEARCHES
 
 
+def test_non_empty_base_skips_retry_chain(monkeypatch):
+    """A base search with results must not trigger the full/alternate chain."""
+    calls = _install(
+        monkeypatch,
+        {"fullmetal": ["Fullmetal Alchemist: Brotherhood [animefire]"]},
+    )
+
+    state, results = search_flow.incremental_search_anime(
+        "Fullmetal Alchemist: Brotherhood",
+        english_title="Fullmetal Alchemist: Brotherhood",
+        romaji_title="Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST",
+    )
+
+    assert calls == ["fullmetal"]
+    assert results == ["Fullmetal Alchemist: Brotherhood [animefire]"]
+    assert len(calls) <= MAX_SCRAPER_SEARCHES
+
+
+def test_full_retry_success_does_not_try_alternate(monkeypatch):
+    """The alternate must not overwrite results found by the full-title retry."""
+    alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
+    calls = _install(
+        monkeypatch,
+        {
+            "fullmetal alchemist brotherhood": ["Fullmetal Alchemist: Brotherhood [animefire]"],
+            alternate: ["Hagane no Renkinjutsushi [animefire]"],
+        },
+    )
+
+    state, results = search_flow.incremental_search_anime(
+        "Fullmetal Alchemist: Brotherhood",
+        english_title="Fullmetal Alchemist: Brotherhood",
+        romaji_title=alternate,
+    )
+
+    assert calls == ["fullmetal", "fullmetal alchemist brotherhood"]
+    assert results == ["Fullmetal Alchemist: Brotherhood [animefire]"]
+    assert len(calls) <= MAX_SCRAPER_SEARCHES
+
+
+def test_alternate_skipped_when_caller_owns_retry(monkeypatch):
+    """``try_alternate_title=False`` leaves the outer retry as sole owner."""
+    alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
+    calls = _install(monkeypatch, {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]})
+
+    state, results = search_flow.incremental_search_anime(
+        "Fullmetal Alchemist: Brotherhood",
+        english_title="Fullmetal Alchemist: Brotherhood",
+        romaji_title=alternate,
+        try_alternate_title=False,
+    )
+
+    assert calls == ["fullmetal", "fullmetal alchemist brotherhood"]
+    assert results == []
+    assert len(calls) <= MAX_SCRAPER_SEARCHES
+
+
+def test_alternate_success_swaps_language_tracking(monkeypatch):
+    """After the alternate wins, the toggle must offer the original title."""
+    alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
+    _install(
+        monkeypatch,
+        {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]},
+    )
+
+    state, results = search_flow.incremental_search_anime(
+        "Fullmetal Alchemist: Brotherhood",
+        english_title="Fullmetal Alchemist: Brotherhood",
+        romaji_title=alternate,
+    )
+
+    assert results == ["Fullmetal Alchemist: Brotherhood [animefire]"]
+    assert state.current_language == "romaji"
+    assert state.current_title == alternate
+    assert state.alternative_title == "Fullmetal Alchemist: Brotherhood"
+    assert state.get_alternative_language() == "english"
+
+
+def test_anilist_caller_disables_inner_alternate(monkeypatch):
+    """The AniList caller keeps ownership of the alternate retry.
+
+    Each inner call is capped at two fan-outs (base + full title), so the
+    outer english -> romaji retry costs at most four.
+    """
+    from services.anime import anilist_integration
+
+    calls: list[tuple[str, bool]] = []
+
+    def fake_incremental(
+        title: str,
+        english_title: str | None = None,
+        romaji_title: str | None = None,
+        try_alternate_title: bool = True,
+    ):
+        calls.append((title, try_alternate_title))
+        return None, []
+
+    monkeypatch.setattr(anilist_integration, "incremental_search_anime", fake_incremental)
+    monkeypatch.setattr(anilist_integration, "get_scraper_cache", lambda _title: None)
+
+    english = "Fullmetal Alchemist: Brotherhood"
+    romaji = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
+
+    _, results = anilist_integration.load_episodes_from_cache_or_search(
+        english, None, english, romaji
+    )
+
+    assert calls == [(english, False), (romaji, False)]
+    assert results == []
+
+
 def test_all_three_searches_empty_is_capped(monkeypatch):
     """Every path stays within the three scraper fan-outs."""
     alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
