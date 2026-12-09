@@ -12,8 +12,11 @@ from utils.title_normalization import normalize_title_text
 def normalize_title_for_search(title: str) -> str:
     """Normalize anime title for search operations.
 
-    Removes common Portuguese suffixes and normalizes spacing.
-    Used internally by search algorithms to improve matching.
+    Removes common Portuguese suffixes and normalizes spacing. Character rules
+    (case, whitespace, multiplication signs) come from
+    :func:`utils.title_normalization.normalize_title_text`; punctuation and
+    accents are intentionally preserved so the query stays close to what the
+    user typed.
 
     Args:
         title: Original anime title (may contain suffixes like Dublado, Legendado)
@@ -24,6 +27,7 @@ def normalize_title_for_search(title: str) -> str:
     Examples:
         "Tougen Anki (Dublado)" -> "tougen anki"
         "Dandadan 2ª Temporada Legendado" -> "dandadan 2ª temporada"
+        "HUNTER×HUNTER" -> "hunter x hunter"
     """
     # Remove common Portuguese suffixes in parentheses
     title = re.sub(
@@ -39,9 +43,16 @@ def normalize_title_for_search(title: str) -> str:
         title,
         flags=re.IGNORECASE,
     )
-    # Normalize whitespace and convert to lowercase for comparison
-    title = re.sub(r"\s+", " ", title.strip().lower())
-    return title
+    # Delegate case, whitespace and multiplication-sign folding to the shared
+    # base. Search keeps punctuation and accents, so separator replacement is
+    # disabled; the Portuguese suffixes above are the only text removed here.
+    return normalize_title_text(
+        title,
+        keep_apostrophes=True,
+        strip_accents=False,
+        normalize_apostrophes=False,
+        replace_separators=False,
+    )
 
 
 def normalize_title_for_filter(text: str) -> str:
