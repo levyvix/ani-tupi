@@ -9,6 +9,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from scrapers.core.media_wait import wait_for_media_url
+from scrapers.core.search_deadline import bounded_timeout
 from scrapers.core.selenium_driver import SeleniumWebDriver
 from scrapers.core.blogger_resolver import resolve_blogger_token
 from scrapers.plugins.utils import (
@@ -183,7 +184,10 @@ class AnRoll:
             with SeleniumWebDriver(user_agent=HEADERS["User-Agent"]) as driver:
                 driver.driver.get(url)
                 video_url, _ = wait_for_media_url(
-                    driver, r"(googlevideo\.com|\.m3u8)", timeout=20, event=event
+                    driver,
+                    r"(googlevideo\.com|\.m3u8)",
+                    timeout=bounded_timeout(10),
+                    event=event,
                 )
 
             if not video_url:

@@ -13,8 +13,18 @@ from typing import Any
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.common.by import By
 
-# Loaded resources and <video>/<source> elements are the two places a player
-# publishes the URL it will actually play.
+# The player playlist is the most reliable source: it is what jwplayer will
+# actually play. performance entries and <video>/<source> elements are only a
+# fallback, since they can include previews or ads that load first.
+_JWPLAYER_SCRIPT = """
+try {
+    var pl = jwplayer().getPlaylist();
+    if (pl && pl[0] && pl[0].sources)
+        return pl[0].sources.map(function(s){ return s.file; });
+} catch (e) { return null; }
+return null;
+"""
+
 _DOCUMENT_MEDIA_SCRIPT = """
 try {
     var urls = performance.getEntriesByType('resource').map(function(e){ return e.name; });
@@ -55,10 +65,15 @@ def is_media_candidate(url: str, regex: re.Pattern[str], exclude: tuple[str, ...
     return regex.search(url) is not None
 
 
-def _document_urls(raw: Any) -> list[str]:
-    """Collect resource and media element URLs from the current document."""
+def _expired(deadline: float | None) -> bool:
+    """Tell whether a monotonic deadline has passed."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _script_urls(raw: Any, script: str) -> list[str]:
+    """Run a URL-collecting script on the current document."""
     try:
-        result = raw.execute_script(_DOCUMENT_MEDIA_SCRIPT)
+        result = raw.execute_script(script)
     except WebDriverException:
         return []
     if not result:
@@ -66,13 +81,26 @@ def _document_urls(raw: Any) -> list[str]:
     return [str(url) for url in result if url]
 
 
-def _collect_from_current_document(raw: Any, urls: list[str], depth: int, max_depth: int) -> None:
-    """Append URLs from the current document and, recursively, its iframes.
+def _collect_from_current_document(
+    raw: Any,
+    playlists: list[str],
+    resources: list[str],
+    depth: int,
+    max_depth: int,
+    deadline: float | None,
+) -> None:
+    """Append playlist and resource URLs from the current document and iframes.
 
     The caller is expected to have switched to the top-level document once;
-    this helper only moves down and back up through frames.
+    this helper only moves down and back up through frames. The deadline is
+    re-checked before each frame probe so a slow tree walk cannot overrun it.
     """
-    urls.extend(_document_urls(raw))
+    if _expired(deadline):
+        return
+    playlists.extend(_script_urls(raw, _JWPLAYER_SCRIPT))
+    if _expired(deadline):
+        return
+    resources.extend(_script_urls(raw, _DOCUMENT_MEDIA_SCRIPT))
     if depth >= max_depth:
         return
     try:
@@ -80,38 +108,52 @@ def _collect_from_current_document(raw: Any, urls: list[str], depth: int, max_de
     except WebDriverException:
         return
     for frame in frames:
+        if _expired(deadline):
+            return
         try:
             raw.switch_to.frame(frame)
         except WebDriverException:
             continue
         try:
-            _collect_from_current_document(raw, urls, depth + 1, max_depth)
+            _collect_from_current_document(
+                raw, playlists, resources, depth + 1, max_depth, deadline
+            )
         finally:
             try:
                 raw.switch_to.parent_frame()
             except WebDriverException:
-                pass
+                # A detached frame can leave the context inside it; go back to
+                # the top-level document so the next poll starts clean.
+                try:
+                    raw.switch_to.default_content()
+                except WebDriverException:
+                    pass
 
 
-def collect_frame_urls(driver: Any, max_depth: int = 1) -> list[str]:
-    """Collect resource and media URLs from a page and its nested iframes.
+def collect_frame_urls(driver: Any, max_depth: int = 1, deadline: float | None = None) -> list[str]:
+    """Collect media URLs from a page and its nested iframes.
+
+    Playlist URLs are returned before performance/resource URLs, so a preview
+    or ad that loads first cannot win over the source jwplayer will play.
 
     Args:
         driver: A raw Selenium driver or ``SeleniumWebDriver`` wrapper.
         max_depth: How many iframe levels to descend into.
+        deadline: Optional monotonic deadline; traversal stops once it passes.
 
     Returns:
-        Every URL found in the traversed documents. Frames that detach during
-        traversal are skipped instead of aborting the collection.
+        Every URL found in the traversed documents, playlist URLs first. Frames
+        that detach during traversal are skipped instead of aborting collection.
     """
     raw = _raw_driver(driver)
-    urls: list[str] = []
+    playlists: list[str] = []
+    resources: list[str] = []
     try:
         raw.switch_to.default_content()
     except WebDriverException:
-        return urls
-    _collect_from_current_document(raw, urls, 0, max_depth)
-    return urls
+        return []
+    _collect_from_current_document(raw, playlists, resources, 0, max_depth, deadline)
+    return playlists + resources
 
 
 def wait_for_media_url(
@@ -140,13 +182,14 @@ def wait_for_media_url(
     regex = re.compile(pattern) if isinstance(pattern, str) else pattern
     started = time.monotonic()
     deadline = started + timeout
-    while True:
+    while time.monotonic() < deadline:
         if event is not None and event.is_set():
             return None, time.monotonic() - started
-        for url in collect_frame_urls(driver):
+        for url in collect_frame_urls(driver, deadline=deadline):
             if is_media_candidate(url, regex, exclude):
                 return url, time.monotonic() - started
         now = time.monotonic()
         if now >= deadline:
-            return None, now - started
+            break
         time.sleep(min(poll, deadline - now))
+    return None, time.monotonic() - started
