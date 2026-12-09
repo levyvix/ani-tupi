@@ -31,6 +31,11 @@ class _FakeLocalAnimeService:
         return list(self._by_identity.get(anilist_id, []))
 
     def delete_episode(self, anime_title: str, episode_num: int, *, anilist_id=None) -> bool:
+        if anilist_id is not None:
+            original = list(self._by_identity.get(anilist_id, []))
+            kept = [entry for entry in original if entry[0] != episode_num]
+            self._by_identity[anilist_id] = kept
+            return len(kept) != len(original)
         if anime_title not in self._episodes:
             return False
         original = self._episodes[anime_title]
@@ -39,7 +44,7 @@ class _FakeLocalAnimeService:
         return len(kept) != len(original)
 
 
-def _patch_common(monkeypatch, tmp_path, menu_returns, by_identity=None):
+def _patch_common(monkeypatch, tmp_path, menu_returns, by_identity=None, on_confirm=None):
     """Patch local anime command dependencies for deterministic tests."""
     anime_cmd = importlib.import_module("commands.anime")
     local_anime = importlib.import_module("commands.local_anime")
@@ -59,11 +64,16 @@ def _patch_common(monkeypatch, tmp_path, menu_returns, by_identity=None):
             FakePlayer.call_count += 1
             return VideoPlaybackResult(exit_code=0, action="quit", data=None)
 
+    def fake_confirm(**kwargs):
+        if on_confirm is not None:
+            on_confirm(service, kwargs)
+        return True
+
     monkeypatch.setattr(local_anime, "LocalAnimeService", lambda: service)
     monkeypatch.setattr(local_anime, "menu_navigate", fake_menu)
     monkeypatch.setattr(local_anime, "VideoPlayer", FakePlayer)
     monkeypatch.setattr(local_anime, "_discover_anilist_id", lambda _title: None)
-    monkeypatch.setattr(anime_cmd, "handle_post_playback_confirmation", lambda **kwargs: True)
+    monkeypatch.setattr(anime_cmd, "handle_post_playback_confirmation", fake_confirm)
 
     return local_anime, calls, FakePlayer
 
@@ -207,3 +217,93 @@ class TestPlayDownloadedEpisodes:
         assert handled is False
         assert calls == []
         assert fake_player.call_count == 0
+
+
+class TestDeleteEpisodeFlow:
+    """Auto-cleanup after sync must not leave stale delete/replay actions."""
+
+    def test_auto_cleanup_removes_stale_delete_option(self, monkeypatch, tmp_path):
+        def auto_remove(service, kwargs):
+            assert service.delete_episode(kwargs["anime_title"], kwargs["episode_number"])
+
+        local_anime, calls, fake_player = _patch_common(
+            monkeypatch,
+            tmp_path,
+            [
+                "Naruto (2 eps)",  # Select anime
+                "Episódio 1",  # Select episode
+                "▶️  Assistir agora",  # Episode actions
+                "📂 Voltar à biblioteca local",  # Post playback
+                None,  # Exit anime list
+            ],
+            on_confirm=auto_remove,
+        )
+
+        local_anime.handle_local_library_playback(args=None)
+
+        post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+        assert "🗑️  Apagar episódio atual" not in post_options
+        assert all(not local_anime.is_replay(option) for option in post_options)
+        assert fake_player.call_count == 1
+
+    def test_airing_flow_handles_auto_removed_last_episode(self, monkeypatch, tmp_path):
+        ep10 = tmp_path / "10.mp4"
+
+        def auto_remove(service, kwargs):
+            assert service.delete_episode(
+                kwargs["anime_title"],
+                kwargs["episode_number"],
+                anilist_id=kwargs["anilist_id"],
+            )
+
+        local_anime, calls, fake_player = _patch_common(
+            monkeypatch,
+            tmp_path,
+            [
+                "Episódio 10",  # Selector
+                None,  # Post playback (only back options remain)
+            ],
+            by_identity={42: [(10, ep10)]},
+            on_confirm=auto_remove,
+        )
+
+        handled = local_anime.play_downloaded_episodes(
+            "Search Title",
+            anilist_id=42,
+            continue_from=10,
+            allow_online=True,
+        )
+
+        assert handled is True
+        assert fake_player.call_count == 1
+        post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+        assert "🗑️  Apagar episódio atual" not in post_options
+        assert all(not local_anime.is_replay(option) for option in post_options)
+
+    def test_episodes_for_anime_returns_empty_when_directory_removed(self, tmp_path):
+        local_anime = importlib.import_module("commands.local_anime")
+        service = _FakeLocalAnimeService(tmp_path, by_identity={42: []})
+
+        assert local_anime._episodes_for_anime(service, "Deleted Title", 42) == []
+
+    def test_post_playback_delete_available_when_file_exists(self, monkeypatch, tmp_path):
+        local_anime, calls, fake_player = _patch_common(
+            monkeypatch,
+            tmp_path,
+            [
+                "Naruto (2 eps)",  # Select anime
+                "Episódio 1",  # Select episode
+                "▶️  Assistir agora",  # Episode actions
+                "🗑️  Apagar episódio atual",  # Delete the watched file
+                None,  # Back from episode list
+                None,  # Exit anime list
+            ],
+        )
+
+        local_anime.handle_local_library_playback(args=None)
+
+        post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+        assert "🗑️  Apagar episódio atual" in post_options
+        episode_list_calls = [msg for msg, _ in calls if "Selecione um episódio" in msg]
+        assert len(episode_list_calls) == 2
+        assert fake_player.call_count == 1
