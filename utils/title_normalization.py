@@ -54,13 +54,18 @@ def normalize_title_text(
 ) -> str:
     """Apply the shared character-level title normalization.
 
-    This is the single owner of character rules: apostrophes, accents,
-    multiplication signs, separator punctuation, case, and whitespace. Semantic
-    layers (search, dedup, filtering) decide *which* rules they want through the
-    keyword switches; they must not reimplement the rules themselves.
+    This is the shared owner of character-level rules: apostrophes, accents,
+    multiplication signs, separator punctuation, case, and whitespace. In this
+    PR only :func:`utils.title_utils.normalize_title_for_filter` delegates here;
+    ``normalize_anime_title``, ``normalize_title_for_dedup`` and
+    ``normalize_title_for_search`` migrate in a follow-up. Semantic layers decide
+    *which* rules they want through the keyword switches; they must not
+    reimplement the rules themselves.
 
     Contract (canonical defaults):
 
+    - Lowercasing runs first, before separator folding, matching the legacy
+      filter and preserving Greek final sigma (``"Σ:"`` → ``"ς"``, not ``"σ"``).
     - Typographic apostrophes (``’``, ``‘``, ``ʼ``) become ``'``; they are kept
       only when ``keep_apostrophes=True``.
     - NFKD decomposition removes accents (``Pokémon`` → ``pokemon``).
@@ -69,7 +74,7 @@ def normalize_title_text(
       (``HUNTER×HUNTER`` → ``hunter x hunter``).
     - The filter separator set (``- : , ( ) ! ? . – —``) always becomes spaces;
       ``| / \\`` do too when ``symbol_separators=True``.
-    - The result is lowercased, whitespace-collapsed, and stripped.
+    - The result is whitespace-collapsed and stripped.
 
     Compatibility switches exist only for the staged migration of
     :func:`utils.title_utils.normalize_title_for_filter`, whose legacy output
@@ -100,6 +105,11 @@ def normalize_title_text(
         >>> normalize_title_text("Fate/Zero")
         'fate zero'
     """
+    # Lowercase first: Unicode's final-sigma rule depends on trailing
+    # case-ignorable characters (":" "."), so folding separators first would
+    # turn the legacy "sao ς" into "sao σ".
+    text = text.lower()
+
     if normalize_apostrophes:
         text = _normalize_apostrophes(text)
     if not keep_apostrophes:
@@ -117,7 +127,7 @@ def normalize_title_text(
     for separator in separators:
         text = text.replace(separator, " ")
 
-    return " ".join(text.lower().split())
+    return " ".join(text.split())
 
 
 _DUB_MARKERS = ("dublado", "dub", "dubbed")

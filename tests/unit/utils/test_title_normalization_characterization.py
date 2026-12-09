@@ -90,6 +90,13 @@ TITLE_CASES = [
     ("A ✕ B", ["a b", "a"], "a b", "a ✕ b", "a x b"),
     ("A ✖ B", ["a b", "a"], "a b", "a ✖ b", "a x b"),
     ("A ╳ B", ["a b", "a"], "a b", "a ╳ b", "a x b"),
+    ("SAO:Σ", ["sao"], "sao σ", "sao:ς", "sao ς"),
+    ("Vol.Σ", ["vol"], "volς", "vol.ς", "vol ς"),
+    ("A:Σ", ["a"], "a σ", "a:ς", "a ς"),
+    ("A.Σ", ["a"], "aς", "a.ς", "a ς"),
+    ("A::Σ", ["a"], "a σ", "a::ς", "a ς"),
+    ("A.:Σ", ["a"], "a σ", "a.:ς", "a ς"),
+    ("A.Σ,Σ", ["a"], "aσς", "a.ς,σ", "a ς σ"),
     ("Fate/Zero", ["fate zero", "fate"], "fate zero", "fate/zero", "fate/zero"),
     (
         "Sword Art Online | Alicization",
@@ -185,6 +192,13 @@ def test_normalize_title_for_search_contract():
 def test_normalize_title_for_filter_contract():
     for title, _anime, _dedup, _search, filtered in TITLE_CASES:
         assert normalize_title_for_filter(title) == filtered, title
+
+
+def test_filter_keeps_masters_final_sigma():
+    # Master lowercased before separator folding; ":" and "." are case-ignorable,
+    # so Σ must stay final-sigma ("ς"), not become medial sigma ("σ").
+    assert normalize_title_for_filter("SAO:Σ") == "sao ς"
+    assert normalize_title_for_filter("A.Σ,Σ") == "a ς σ"
 
 
 class TestNormalizeTitleTextContract:
