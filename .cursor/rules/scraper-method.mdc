@@ -1,0 +1,11 @@
+---
+description: Extraction method and plugin contracts for ani-tupi scrapers
+globs: scrapers/**,manga_scrapers/**,tests/unit/**
+alwaysApply: false
+---
+
+Before writing extraction code, read `.agents/skills/web-scraping-method/SKILL.md`
+(method) and `.agents/skills/ani-tupi-plugin/SKILL.md` (repo contracts, helpers,
+tests, mpv check). HTTP before Selenium; validate pages by content marker, not by
+status; propagate the search deadline; verify the real search → episode → playback
+flow before reporting a source as working.

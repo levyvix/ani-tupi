@@ -248,6 +248,12 @@ constraints. The repository normalizes raw episode labels.
 
 ### Add a New Scraper
 
+Before implementing, read the two vendored skills: `.agents/skills/web-scraping-method/SKILL.md`
+(recon, cheapest-path ladder, content validation, anti-bot, delivery) and
+`.agents/skills/ani-tupi-plugin/SKILL.md` (this repository's contract, helper map,
+offline tests and the mpv playback check). They are the method; the steps below are
+the contract.
+
 These instructions apply to **anime** sources. Manga sources use
 `MangaScraperProtocol` and a `load()` that returns an instance; read
 `manga_scrapers/loader.py` for that separate contract.

@@ -90,6 +90,11 @@ PR como esses três pontos foram preservados.
 
 ## Adicionando uma fonte nova
 
+Antes de escrever código, leia `.agents/skills/web-scraping-method/SKILL.md`
+(o método: recon, caminho mais barato, validação por conteúdo, anti-bot) e
+`.agents/skills/ani-tupi-plugin/SKILL.md` (contratos deste repo, helpers, testes
+offline e o teste de reprodução com mpv). Os dois são versionados junto do código.
+
 Para fontes de anime, siga o [guia de implementação e testes em CLAUDE.md](./CLAUDE.md#add-a-new-scraper),
 que contém o esqueleto do plugin e os contratos de retorno.
 
