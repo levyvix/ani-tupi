@@ -161,6 +161,7 @@ def incremental_search_anime(
     query: str,
     english_title: str | None = None,
     romaji_title: str | None = None,
+    try_alternate_title: bool = True,
 ) -> tuple[IncrementalSearchState, list[str]]:
     """Perform incremental anime search starting with 1 word and adding progressively.
 
@@ -176,6 +177,10 @@ def incremental_search_anime(
         query: The user's search query (e.g., "Boku no Hero Academia Season 5")
         english_title: English title (for language toggle feature), optional
         romaji_title: Romaji title (for language toggle feature), optional
+        try_alternate_title: Try the alternate-language title when the base and
+            full-title searches return nothing. Callers that already retry the
+            other official title themselves pass ``False`` to avoid a second
+            retry layer.
 
     Returns:
         Tuple of (IncrementalSearchState, final_results_list)
@@ -247,34 +252,75 @@ def incremental_search_anime(
                     search_results=outcome.search_results,
                 )
 
-                if not current_results and current_word_count < len(words):
+                # This retry chain performs at most three scraper fan-outs:
+                # base query, full title and alternate-language title.
+                if not current_results:
                     # Repository search already tries progressively shorter
                     # prefixes. Start that pass with the complete title so a
                     # slug-based catalog can resolve the exact AniList name.
                     full_query = " ".join(words)
-                    _debug_incremental_search(
-                        f"empty base results; retrying full title '{full_query}'"
-                    )
-                    with ui_bridge.loading(f"Buscando '{full_query}'..."):
-                        fallback_outcome = _perform_scraper_search(full_query)
+                    if full_query != partial_query:
+                        _debug_incremental_search(
+                            f"empty base results; retrying full title '{full_query}'"
+                        )
+                        with ui_bridge.loading(f"Buscando '{full_query}'..."):
+                            fallback_outcome = _perform_scraper_search(full_query)
 
-                    used_query = fallback_outcome.used_query
-                    if fallback_outcome.anilist_reference_title:
-                        anilist_reference_title = fallback_outcome.anilist_reference_title
-                    current_results = fallback_outcome.titles_with_sources
-                    current_word_count = len(words)
-                    state.add_result(
-                        len(words),
-                        full_query,
-                        current_results,
-                        _count_sources(current_results),
-                        used_query=used_query,
-                        is_filtered=False,
-                        search_results=fallback_outcome.search_results,
-                    )
-                    if current_results:
-                        base_results = current_results.copy()
-                    else:
+                        used_query = fallback_outcome.used_query
+                        if fallback_outcome.anilist_reference_title:
+                            anilist_reference_title = fallback_outcome.anilist_reference_title
+                        current_results = fallback_outcome.titles_with_sources
+                        current_word_count = len(words)
+                        state.add_result(
+                            len(words),
+                            full_query,
+                            current_results,
+                            _count_sources(current_results),
+                            used_query=used_query,
+                            is_filtered=False,
+                            search_results=fallback_outcome.search_results,
+                        )
+                        if current_results:
+                            base_results = current_results.copy()
+
+                    if try_alternate_title and not current_results:
+                        alternate_title = state.alternative_title
+                        if alternate_title:
+                            alternate_variations = normalize_anime_title(
+                                alternate_title, is_english=False
+                            )
+                            alternate_query = (
+                                alternate_variations[0] if alternate_variations else None
+                            )
+                            if alternate_query and alternate_query not in {
+                                partial_query,
+                                full_query,
+                            }:
+                                _debug_incremental_search(
+                                    f"empty full title; retrying alternate '{alternate_title}'"
+                                )
+                                with ui_bridge.loading(f"Buscando '{alternate_title}'..."):
+                                    alternate_outcome = _perform_scraper_search(alternate_title)
+
+                                current_results = alternate_outcome.titles_with_sources
+                                current_word_count = len(words)
+                                state.add_result(
+                                    max(1, len(alternate_query.split())),
+                                    alternate_title,
+                                    current_results,
+                                    _count_sources(current_results),
+                                    used_query=alternate_outcome.used_query,
+                                    is_filtered=False,
+                                    search_results=alternate_outcome.search_results,
+                                )
+                                if current_results:
+                                    base_results = current_results.copy()
+                                    # The results came from the alternate title, so
+                                    # make the language toggle offer the original one.
+                                    if state.can_toggle_language():
+                                        state.toggle_language()
+
+                    if not current_results:
                         break
 
                 # Stop only after finding something. An empty first-word search

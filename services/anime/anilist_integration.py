@@ -148,6 +148,7 @@ def load_episodes_from_cache_or_search(
             title,
             english_title=english_title,
             romaji_title=romaji_title,
+            try_alternate_title=False,
         )
 
     search_state, titles_with_sources = search_title(query)
