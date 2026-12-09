@@ -1,9 +1,17 @@
 import atexit
 import re
 import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 import httpx
-from scrapers.core.search_deadline import bounded_timeout, sleep_with_search_deadline
+from scrapers.core.search_deadline import (
+    SearchDeadlineExceeded,
+    bounded_timeout,
+    remaining_search_time,
+    sleep_with_search_deadline,
+)
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -238,6 +246,166 @@ def http_get_with_retry(
         max_retries=max_retries,
         backoff_base=backoff_base,
         client=client,
+    )
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    """Outcome of a content-validated HTML fetch.
+
+    Attributes:
+        url: The URL that was requested.
+        status: HTTP status from the HTTP rung, or ``None`` when unknown (the
+            Selenium rung does not expose one).
+        body: HTML body returned by the last successful rung, or ``""``.
+        via: Rung that produced the result (``"httpx"`` or ``"selenium"``).
+        elapsed: Total wall-clock seconds spent fetching.
+        error: Reason the result is unusable, or ``None`` on success.
+        attempts: One ``"<via>:<reason>"`` entry per rung that was tried.
+    """
+
+    url: str
+    status: int | None
+    body: str
+    via: str
+    elapsed: float
+    error: str | None = None
+    attempts: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        """Whether the fetch produced a usable, non-empty body without errors."""
+        return self.error is None and bool(self.body)
+
+
+def fetch_html(
+    url: str,
+    *,
+    marker: str | None = None,
+    headers: dict | None = None,
+    timeout: float = 30,
+    browser_for: Callable[[FetchResult], bool] | None = None,
+) -> FetchResult:
+    """Fetch an HTML page, validating it by content before paying for a browser.
+
+    The cheap rung is a pooled HTTP GET. A response is accepted only when its
+    body is non-empty and, when ``marker`` is given, the marker appears in the
+    body — status alone is not trusted. If that rung misses, a Selenium browser
+    is launched as fallback. HTTP and browser failures are reported through the
+    returned :class:`FetchResult`; only cooperative search-deadline errors and
+    invalid URLs propagate.
+
+    Args:
+        url: The URL to fetch.
+        marker: Optional substring that must appear in the body to accept it.
+        headers: Request headers for the HTTP rung (defaults to
+            ``DEFAULT_HEADERS``).
+        timeout: Per-request timeout in seconds.
+        browser_for: Optional predicate receiving the HTTP failure; returning
+            ``False`` ends the fetch without launching a browser (for example
+            on a definitive 404). Defaults to always falling back.
+
+    Returns:
+        The first successful ``FetchResult``, or the last failure when every
+        rung fails (``ok`` is ``False`` and ``attempts`` lists each reason).
+    """
+    started = time.perf_counter()
+    attempts: list[str] = []
+
+    try:
+        response = http_get_with_retry(
+            url,
+            headers=headers or DEFAULT_HEADERS,
+            timeout=timeout,
+            client=get_shared_http_client(),
+        )
+        body = response.text or ""
+        if not body:
+            reason = "empty_body"
+        elif marker is not None and marker not in body:
+            reason = "marker_missing"
+        else:
+            attempts.append(f"httpx:{response.status_code}")
+            return FetchResult(
+                url=url,
+                status=response.status_code,
+                body=body,
+                via="httpx",
+                elapsed=time.perf_counter() - started,
+                attempts=tuple(attempts),
+            )
+        httpx_failure = FetchResult(
+            url=url,
+            status=response.status_code,
+            body=body,
+            via="httpx",
+            elapsed=time.perf_counter() - started,
+            error=reason,
+        )
+    except httpx.HTTPStatusError as exc:
+        reason = str(exc.response.status_code)
+        httpx_failure = FetchResult(
+            url=url,
+            status=exc.response.status_code,
+            body="",
+            via="httpx",
+            elapsed=time.perf_counter() - started,
+            error=reason,
+        )
+    except httpx.HTTPError as exc:
+        reason = type(exc).__name__
+        httpx_failure = FetchResult(
+            url=url,
+            status=None,
+            body="",
+            via="httpx",
+            elapsed=time.perf_counter() - started,
+            error=reason,
+        )
+    attempts.append(f"httpx:{httpx_failure.error}")
+
+    if browser_for is not None and not browser_for(httpx_failure):
+        return replace(httpx_failure, attempts=tuple(attempts))
+
+    # Raises SearchDeadlineExceeded when the search budget is already spent.
+    remaining_search_time()
+
+    reason = "unknown"
+    try:
+        from scrapers.core.selenium_driver import SeleniumWebDriver
+
+        with SeleniumWebDriver() as driver:
+            tree = driver.fetch(url)
+        body = str(tree)
+        if not body:
+            reason = "empty_body"
+        elif marker is not None and marker not in body:
+            reason = "marker_missing"
+        else:
+            attempts.append("selenium:200")
+            return FetchResult(
+                url=url,
+                status=None,
+                body=body,
+                via="selenium",
+                elapsed=time.perf_counter() - started,
+                attempts=tuple(attempts),
+            )
+    except SearchDeadlineExceeded:
+        raise
+    except Exception as exc:
+        body = ""
+        reason = type(exc).__name__
+
+    attempts.append(f"selenium:{reason}")
+    return FetchResult(
+        url=url,
+        status=None,
+        body=body,
+        via="selenium",
+        elapsed=time.perf_counter() - started,
+        error=reason,
+        attempts=tuple(attempts),
     )
 
 
