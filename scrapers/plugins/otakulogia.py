@@ -81,12 +81,19 @@ _ALLOWED_PUNCTUATION = frozenset("'.:,-")
 
 
 def _sanitize_search_text(text: str) -> str:
-    """Normalize free text to the character set accepted by ``SearchVideo``.
+    r"""Normalize free text to the character set accepted by ``SearchVideo``.
 
-    Characters outside letters, numbers, whitespace and
-    ``_ALLOWED_PUNCTUATION`` become spaces (titles such as ``Fate/stay night``
-    would otherwise be rejected by the API), and whitespace runs collapse.
-    Accented letters survive because they are normalized to NFC first.
+    The API validates ``searchText`` against
+    ``^[\p{L}\p{N}\s'.:,-]+$``. Characters outside that set become spaces
+    (titles such as ``Fate/stay night`` would otherwise reject the whole
+    query), whitespace runs collapse, and underscores become spaces.
+
+    Text is normalized to NFC first, so precomposed accents such as ``é``
+    survive. Combining marks (Unicode categories ``M*``, e.g. a base letter
+    followed by a combining diaeresis, or the vowel signs in ``हिन्दी``) are
+    not matched by ``\p{L}``/``\p{N}``, so they are dropped after their base
+    character instead of being turned into spaces; that keeps the base letters
+    attached to each other.
 
     Args:
         text: Raw user query.
@@ -95,11 +102,17 @@ def _sanitize_search_text(text: str) -> str:
         The sanitized search text, possibly empty.
     """
     normalized = unicodedata.normalize("NFC", text)
-    cleaned = "".join(
-        char if char.isalnum() or char.isspace() or char in _ALLOWED_PUNCTUATION else " "
-        for char in normalized
-    )
-    return " ".join(cleaned.split())
+    cleaned: list[str] = []
+    for char in normalized:
+        if unicodedata.category(char).startswith("M"):
+            if not cleaned or not cleaned[-1].isalnum():
+                cleaned.append(" ")
+            continue
+        if char.isalnum() or char.isspace() or char in _ALLOWED_PUNCTUATION:
+            cleaned.append(char)
+        else:
+            cleaned.append(" ")
+    return " ".join("".join(cleaned).split())
 
 
 def _gql(query: str, variables: dict) -> dict | None:
@@ -324,11 +337,15 @@ class Otakulogia:
             return []
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
+        # Gate on the raw title: sanitizing must not push a long query under
+        # the legacy limit and silently switch it to fuzzy search.
+        if len(query) > LEGACY_SEARCH_MAX_LENGTH:
+            return _metadata_from_slug_search(query)
+
         search_text = _sanitize_search_text(query)
         if not search_text:
+            logger.debug(f"Otakulogia: query {query!r} has no searchable text")
             return []
-        if len(search_text) > LEGACY_SEARCH_MAX_LENGTH:
-            return _metadata_from_slug_search(search_text)
 
         results: list[AnimeMetadata] = []
         try:
