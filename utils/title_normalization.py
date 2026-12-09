@@ -6,6 +6,7 @@ for improved search results across different anime sources.
 
 import re
 import unicodedata
+from typing import Literal
 
 from thefuzz import fuzz
 
@@ -31,10 +32,8 @@ def _normalize_apostrophes(text: str) -> str:
     return text.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
 
 
-# Character-level rules shared by the semantic title normalizers. The
-# compatibility switches exist because this base is being adopted in stages:
-# ``normalize_title_for_filter`` keeps its legacy character handling for now,
-# while future migrations can use the canonical defaults.
+# Character-level rules shared by every semantic title normalizer. The switches
+# only select which rules a layer wants; the rule sets themselves live here.
 _APOSTROPHES = ("’", "‘", "ʼ")
 _MULTIPLICATION_SIGNS = ("×", "✕", "✖", "╳")
 # Separators already normalized by the filter today. A plain asterisk is
@@ -42,6 +41,9 @@ _MULTIPLICATION_SIGNS = ("×", "✕", "✖", "╳")
 _FILTER_SEPARATORS = ("-", ":", ",", "(", ")", "!", "?", ".", "–", "—")
 # Extra symbol separators applied by the canonical rule set.
 _SYMBOL_SEPARATORS = ("|", "/", "\\")
+# Clause punctuation that hugs the surrounding words. The filter turns it into
+# spaces; the dedup layer drops it outright so "A.B" stays one token.
+_CLAUSE_PUNCTUATION = (",", "(", ")", "!", "?", ".")
 
 
 def normalize_title_text(
@@ -51,16 +53,17 @@ def normalize_title_text(
     strip_accents: bool = True,
     normalize_apostrophes: bool = True,
     symbol_separators: bool = True,
+    replace_separators: bool = True,
+    drop_non_word_symbols: bool = False,
+    ascii_only: bool = False,
+    accent_decomposition: Literal["NFKD", "NFD"] = "NFKD",
 ) -> str:
     """Apply the shared character-level title normalization.
 
-    This is the shared owner of character-level rules: apostrophes, accents,
-    multiplication signs, separator punctuation, case, and whitespace. In this
-    PR only :func:`utils.title_utils.normalize_title_for_filter` delegates here;
-    ``normalize_anime_title``, ``normalize_title_for_dedup`` and
-    ``normalize_title_for_search`` migrate in a follow-up. Semantic layers decide
-    *which* rules they want through the keyword switches; they must not
-    reimplement the rules themselves.
+    This is the single owner of character-level rules: apostrophes, accents,
+    multiplication signs, separator punctuation, case, and whitespace. Semantic
+    layers decide *which* rules they want through the keyword switches; they
+    must not reimplement the rules themselves.
 
     Contract (canonical defaults):
 
@@ -76,17 +79,32 @@ def normalize_title_text(
       ``| / \\`` do too when ``symbol_separators=True``.
     - The result is whitespace-collapsed and stripped.
 
-    Compatibility switches exist only for the staged migration of
-    :func:`utils.title_utils.normalize_title_for_filter`, whose legacy output
-    must stay identical apart from multiplication signs. New callers should use
-    the defaults.
+    The semantic layers select the rules they need; the rule sets themselves
+    live only here:
+
+    - The filter keeps accents and any punctuation outside the separator set;
+      it still turns the separators themselves into spaces.
+    - Dedup keeps apostrophes and drops every remaining symbol
+      (``drop_non_word_symbols=True``); clause punctuation is dropped rather
+      than turned into a space, so ``A.B`` stays ``ab``.
+    - AniList titles keep only ASCII output (``ascii_only=True``) and fold
+      canonical accents with NFD so compatibility characters such as ``ª`` are
+      not rewritten (``accent_decomposition="NFD"``).
+    - Search leaves separators untouched (``replace_separators=False``) so
+      punctuation stays visible in the query.
 
     Args:
         text: Raw title or query string
         keep_apostrophes: Keep apostrophes instead of dropping them
-        strip_accents: Apply NFKD and remove combining marks
+        strip_accents: Remove combining marks after decomposition
         normalize_apostrophes: Fold typographic apostrophes to ``'``
         symbol_separators: Also replace ``|``, ``/`` and ``\\`` with spaces
+        replace_separators: Replace separator punctuation with spaces
+        drop_non_word_symbols: Drop symbols that are not alphanumeric, spaces,
+            or kept apostrophes; clause punctuation is dropped, not spaced
+        ascii_only: Replace every non-ASCII character with a space
+        accent_decomposition: Unicode decomposition form used when
+            ``strip_accents`` is enabled (``"NFKD"`` or ``"NFD"``)
 
     Returns:
         Normalized title text
@@ -117,15 +135,34 @@ def normalize_title_text(
             text = text.replace(apostrophe, "")
 
     if strip_accents:
-        text = unicodedata.normalize("NFKD", text)
+        text = unicodedata.normalize(accent_decomposition, text)
         text = "".join(character for character in text if unicodedata.category(character) != "Mn")
 
     for sign in _MULTIPLICATION_SIGNS:
         text = text.replace(sign, " x ")
 
-    separators = _FILTER_SEPARATORS + (_SYMBOL_SEPARATORS if symbol_separators else ())
-    for separator in separators:
-        text = text.replace(separator, " ")
+    if replace_separators:
+        separators = _FILTER_SEPARATORS + (_SYMBOL_SEPARATORS if symbol_separators else ())
+        for separator in separators:
+            if drop_non_word_symbols and separator in _CLAUSE_PUNCTUATION:
+                continue
+            text = text.replace(separator, " ")
+
+    if drop_non_word_symbols:
+        text = "".join(
+            character
+            for character in text
+            if character.isalnum() or character.isspace() or (keep_apostrophes and character == "'")
+        )
+
+    if ascii_only:
+        text = "".join(
+            character
+            if character.isascii()
+            and (character.isalnum() or character.isspace() or character == "'")
+            else " "
+            for character in text
+        )
 
     return " ".join(text.split())
 
@@ -185,53 +222,12 @@ def normalize_title_for_dedup(title: str) -> str:
     if not title or not title.strip():
         return ""
 
-    # Early exit: if stripped input has no alphanumeric characters, return ""
+    # Early exit: a title with no alphanumeric content has no identity to dedup
+    # on. The shared base itself would strip it to punctuation-only output.
     if not any(character.isalnum() for character in title):
         return ""
 
-    # Normalize typographic apostrophes before unicode normalization
-    title = _normalize_apostrophes(title)
-
-    # Step 1: Normalize Unicode
-    # Decompose accents: "Café" → "Cafe"
-    normalized = unicodedata.normalize("NFKD", title)
-    # Remove combining marks (accents)
-    normalized = "".join(c for c in normalized if unicodedata.category(c) != "Mn")
-
-    # Step 2: Normalize separators to spaces
-    # Replace common separators with space
-    for sep in [
-        (":", " "),
-        ("-", " "),
-        ("–", " "),
-        ("—", " "),
-        ("|", " "),
-        ("/", " "),
-        ("\\", " "),
-    ]:
-        normalized = normalized.replace(sep[0], sep[1])
-
-    # Step 3: Clean whitespace (collapse multiple spaces)
-    normalized = re.sub(r"\s+", " ", normalized).strip()
-
-    # Step 4: Keep Unicode alphanumerics, spaces, and apostrophes
-    # (Apostrophes preserved for English titles like "Hell's Paradise")
-    normalized = "".join(
-        character
-        for character in normalized
-        if character.isalnum() or character.isspace() or character == "'"
-    )
-
-    # Step 5: Clean whitespace again
-    # Previous step may have created spaces where special chars were removed
-    normalized = re.sub(r"\s+", " ", normalized).strip()
-
-    # Step 6: Convert to lowercase
-    # Final normalized form for display
-    normalized = normalized.lower()
-
-    # Return normalized form, or empty string if everything was removed
-    return normalized
+    return normalize_title_text(title, keep_apostrophes=True, drop_non_word_symbols=True)
 
 
 def get_compact_normalized_title_key(normalized_title: str) -> str:
@@ -557,21 +553,19 @@ def normalize_anime_title(title: str, is_english: bool = False):
     if extracted_season:
         cleaned = f"{cleaned} {extracted_season}"
 
-    # 3. Keep only letters, numbers, spaces (and apostrophes if English)
-    if is_english:
-        # Preserve apostrophes for English titles (e.g., "Hell's Paradise")
-        cleaned = re.sub(r"[^A-Za-z0-9\s']", " ", cleaned)
-    else:
-        # Remove all special characters including apostrophes for Romaji
-        cleaned = re.sub(r"[^A-Za-z0-9\s]", " ", cleaned)
-    # Remove multiple spaces and trim
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # 4. Apply the shared character rules and keep only ASCII output. NFD folds
+    # canonical accents (Pokémon → pokemon) without rewriting compatibility
+    # characters such as "ª", which the ASCII pass then drops.
+    cleaned = normalize_title_text(
+        cleaned,
+        keep_apostrophes=is_english,
+        normalize_apostrophes=False,
+        ascii_only=True,
+        accent_decomposition="NFD",
+    )
 
     if not cleaned:
         return [title.strip().lower()]  # fallback
-
-    # 4. Convert to lowercase
-    cleaned = cleaned.lower()
 
     # 5. Get words
     words = cleaned.split()
