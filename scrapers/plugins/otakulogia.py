@@ -5,13 +5,16 @@ GraphQL API (``https://api.otakulogia.com/graphql``). Video URLs come back as
 direct, unsigned MP4 links in the JSON payload — no iframe hop or Blogger token
 resolution required.
 
-API surface used (queries return a JSON scalar wrapped in a random key, so the
-array is located by scanning the object values):
+API surface used:
 
-* ``SearchVideo({searchText})`` -> catalog entries (``cid``, ``category_name``)
-* ``CheckTemporada({catId})``    -> season list (``temporadas[].tid``)
-* ``VideoByCatId({catId,page,tid?})`` -> episodes (``video_ep``, ``video_url``)
-* ``SingleVideo({videoId})``     -> single episode, resolved at playback time
+* ``searchAnimes({query,limit})`` -> catalog entries (``upstreamCid``, ``name``,
+  ``slug``); the legacy ``SearchVideo`` operation no longer returns results.
+* ``animeCatalogDetail({upstreamCid,upstreamTid?})`` -> seasons and episodes
+  (``upstreamTid``, ``upstreamId``, ``title``).
+* ``animeBySlug({slug})`` -> exact-title lookup used as a search fallback.
+* ``SingleVideo({videoId})`` -> single episode, resolved at playback time. This
+  one still returns a JSON scalar wrapped in a random key, so the array is
+  located by scanning the object values.
 """
 
 from __future__ import annotations
@@ -40,8 +43,7 @@ logger = get_logger(__name__)
 BASE_URL = "https://otakulogia.com"
 API_URL = "https://api.otakulogia.com/graphql"
 REQUEST_TIMEOUT = 20
-MAX_PAGES = 30
-LEGACY_SEARCH_MAX_LENGTH = 100
+SEARCH_RESULT_LIMIT = 20
 
 HEADERS = {
     **DEFAULT_HEADERS,
@@ -50,10 +52,21 @@ HEADERS = {
     "Referer": f"{BASE_URL}/",
 }
 
-SEARCH_QUERY = "query SearchVideo($input: SearchInput!){ SearchVideo(input: $input) }"
+SEARCH_ANIMES_QUERY = """query SearchAnimes($input: SearchAnimesInput) {
+    searchAnimes(input: $input) {
+        total
+        items { upstreamCid name slug year status audioMix hasNewEpisode }
+    }
+}"""
 ANIME_BY_SLUG_QUERY = """query AnimeBySlug($slug: String!) {
     animeBySlug(slug: $slug) {
         id upstreamCid name slug nameEn year status synopsis posterUrl audioMix hasNewEpisode
+    }
+}"""
+ANIME_SEASONS_QUERY = """query AnimeCatalogDetail($upstreamCid: Int!, $upstreamTid: Int) {
+    animeCatalogDetail(upstreamCid: $upstreamCid, upstreamTid: $upstreamTid) {
+        anime { id upstreamCid name slug }
+        seasons { upstreamTid name audioType }
     }
 }"""
 ANIME_CATALOG_DETAIL_QUERY = """query AnimeCatalogDetail($upstreamCid: Int!, $upstreamTid: Int) {
@@ -66,8 +79,6 @@ ANIME_CATALOG_DETAIL_QUERY = """query AnimeCatalogDetail($upstreamCid: Int!, $up
         }
     }
 }"""
-TEMPORADA_QUERY = "query CheckTemporada($catId: String!){ CheckTemporada(catId: $catId) }"
-BYCAT_QUERY = "query VideoByCatId($input: VideoByCatInput!){ VideoByCatId(input: $input) }"
 SINGLE_QUERY = "query SingleVideo($input: SingleVideoInput!){ SingleVideo(input: $input) }"
 
 _WATCH_RE = re.compile(r"/watch/(\d+)")
@@ -112,9 +123,8 @@ def _unwrap(raw) -> list[dict]:
     return []
 
 
-def _episode_number(episode: dict, fallback: int) -> int:
-    """Parse the episode number from the ``video_ep`` label (e.g. "EP 51 | LEG")."""
-    label = str(episode.get("video_ep") or episode.get("video_title") or "")
+def _episode_number(label: str, fallback: int) -> int:
+    """Parse the episode number from a label (e.g. "EP 51 | LEG")."""
     match = _EP_NUM_RE.search(label)
     return int(match.group(1)) if match else fallback
 
@@ -153,31 +163,60 @@ def _effective_season(name: str) -> int | None:
     return int(season_match.group(1)) if season_match else None
 
 
-def _temporada_entry(cid: str, category: str, temp: dict) -> AnimeMetadata:
-    """Build one AnimeMetadata for a single temporada (numbered season or movie)."""
-    name = str(temp.get("name") or "")
-    tid = temp.get("tid")
+def _flat_entry(cid: str, slug: str, title: str) -> AnimeMetadata:
+    """Build the single entry used when a catalog exposes no seasons."""
+    return AnimeMetadata(
+        title=title,
+        url=f"{BASE_URL}/anime/{slug}",
+        source=Otakulogia.name,
+        params={"cid": cid, "slug": slug},
+    )
+
+
+def _season_entry(cid: str, slug: str, title: str, season_data: dict) -> AnimeMetadata | None:
+    """Build one AnimeMetadata for a single catalog season (or movie)."""
+    tid = season_data.get("upstreamTid")
+    if tid is None:
+        return None
+
+    name = str(season_data.get("name") or "").strip()
     language = _language_of(name)
-    url = f"{BASE_URL}/anime/{cid}"
     season = _effective_season(name)
-    if season is not None:
+    if season is None:
+        display_title = name or title
+    else:
         # Always anchor on the catalog title: part names like "T01: Parte III"
         # carry no anime name of their own and would otherwise isolate the source.
         if season == 1 and language == "Legendado":
-            title = category
+            display_title = title
         else:
-            title = f"{category} Temporada {season}"
-        if language and title != category:
-            title = f"{title} {language}"
-        params = {"cid": cid, "season": season}
-        if tid is not None:
-            params["tid"] = int(tid)
-    else:
-        title = name or category
-        params = {"cid": cid}
-        if tid is not None:
-            params["tid"] = int(tid)
-    return AnimeMetadata(title=title, url=url, source=Otakulogia.name, params=params)
+            display_title = f"{title} Temporada {season}"
+        if language and display_title != title:
+            display_title = f"{display_title} {language}"
+
+    params = {"cid": cid, "slug": slug, "tid": int(tid)}
+    if season:
+        params["season"] = season
+    return AnimeMetadata(
+        title=display_title,
+        url=f"{BASE_URL}/anime/{slug}",
+        source=Otakulogia.name,
+        params=params,
+    )
+
+
+def _metadata_from_seasons(
+    cid: str, slug: str, title: str, seasons: list | None
+) -> list[AnimeMetadata]:
+    """Expand a catalog into one entry per season, or a flat entry when none."""
+    entries = []
+    for season_data in seasons or []:
+        if not isinstance(season_data, dict):
+            continue
+        entry = _season_entry(cid, slug, title, season_data)
+        if entry is not None:
+            entries.append(entry)
+    return entries or [_flat_entry(cid, slug, title)]
 
 
 def _slugify_title(title: str) -> str:
@@ -186,11 +225,28 @@ def _slugify_title(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
 
 
-def _metadata_from_slug_search(query: str) -> list[AnimeMetadata]:
-    """Resolve an exact title through the current slug-based catalog API.
+def _metadata_from_catalog(cid: str, slug: str, title: str) -> list[AnimeMetadata]:
+    """Resolve the seasons of one searched catalog through the catalog API.
 
-    The legacy ``SearchVideo`` operation no longer indexes every public anime
-    route. ``AnimeBySlug`` does, so use it when the legacy search has no hits.
+    Never raises: a per-catalog failure is isolated (logged at debug and
+    degraded to a flat entry) so one bad catalog cannot abort the whole search.
+    """
+    try:
+        data = _gql(ANIME_SEASONS_QUERY, {"upstreamCid": int(cid)})
+    except Exception as exc:
+        logger.debug(f"Otakulogia season lookup failed for cid {cid}: {exc}")
+        return [_flat_entry(cid, slug, title)]
+
+    catalog = (data or {}).get("animeCatalogDetail")
+    seasons = catalog.get("seasons") if isinstance(catalog, dict) else None
+    return _metadata_from_seasons(cid, slug, title, seasons)
+
+
+def _metadata_from_slug_search(query: str) -> list[AnimeMetadata]:
+    """Resolve an exact title through the slug-based catalog API.
+
+    Used when ``searchAnimes`` finds nothing, so an exact romaji title still
+    resolves to its catalog entries.
     """
     slug = _slugify_title(query)
     if not slug:
@@ -208,66 +264,8 @@ def _metadata_from_slug_search(query: str) -> list[AnimeMetadata]:
         if not cid or not title or not anime_slug:
             return []
 
-        params_base = {"cid": str(cid), "slug": anime_slug}
-        try:
-            catalog_data = _gql(ANIME_CATALOG_DETAIL_QUERY, {"upstreamCid": int(cid)})
-        except httpx.HTTPError as exc:
-            logger.debug(f"Otakulogia season lookup failed for {query!r}: {exc}")
-            catalog_data = None
-        catalog = (catalog_data or {}).get("animeCatalogDetail")
-        seasons = catalog.get("seasons") if isinstance(catalog, dict) else None
-        if not isinstance(seasons, list) or not seasons:
-            return [
-                AnimeMetadata(
-                    title=title,
-                    url=f"{BASE_URL}/anime/{anime_slug}",
-                    source=Otakulogia.name,
-                    params=params_base,
-                )
-            ]
-
-        results = []
-        for season_data in seasons:
-            if not isinstance(season_data, dict):
-                continue
-            tid = season_data.get("upstreamTid")
-            name = str(season_data.get("name") or "").strip()
-            if tid is None:
-                continue
-
-            language = _language_of(name)
-            season = _effective_season(name)
-            if season is None:
-                display_title = name or title
-            elif season == 1 and language == "Legendado":
-                display_title = title
-            else:
-                display_title = f"{title} Temporada {season}"
-            if language and display_title != title:
-                display_title = f"{display_title} {language}"
-
-            results.append(
-                AnimeMetadata(
-                    title=display_title,
-                    url=f"{BASE_URL}/anime/{anime_slug}",
-                    source=Otakulogia.name,
-                    params={
-                        **params_base,
-                        "tid": int(tid),
-                        **({"season": season} if season else {}),
-                    },
-                )
-            )
-
-        return results or [
-            AnimeMetadata(
-                title=title,
-                url=f"{BASE_URL}/anime/{anime_slug}",
-                source=Otakulogia.name,
-                params=params_base,
-            )
-        ]
-    except httpx.HTTPError as exc:
+        return _metadata_from_catalog(str(cid), anime_slug, title)
+    except (httpx.HTTPError, TypeError, ValueError) as exc:
         logger.debug(f"Otakulogia slug search failed for {query!r}: {exc}")
         return []
 
@@ -276,109 +274,74 @@ class Otakulogia:
     name = "otakulogia"
     base_url = BASE_URL
 
-    def _fetch_temporadas(self, cid: str) -> list[dict]:
-        """Return the temporada list for a catalog, or [] for a flat catalog.
-
-        Never raises: a per-catalog failure is isolated (logged at debug and
-        degraded to []) so one bad catalog cannot abort the whole search.
-        """
-        try:
-            data = _gql(TEMPORADA_QUERY, {"catId": cid})
-            info = (data or {}).get("CheckTemporada")
-            if isinstance(info, str):
-                try:
-                    info = json.loads(info)
-                except (ValueError, TypeError):
-                    info = None
-            if not isinstance(info, dict) or not info.get("has_temporada"):
-                return []
-            return [t for t in (info.get("temporadas") or []) if isinstance(t, dict)]
-        except Exception as exc:
-            logger.debug(f"Otakulogia CheckTemporada failed for cid {cid}: {exc}")
-            return []
-
     def search_anime(self, query: str) -> list[AnimeMetadata]:
-        if len(query) > LEGACY_SEARCH_MAX_LENGTH:
-            return _metadata_from_slug_search(query)
-
+        """Search catalogs through ``searchAnimes`` and expand each into seasons."""
         results: list[AnimeMetadata] = []
         try:
-            data = _gql(SEARCH_QUERY, {"input": {"searchText": query}})
-            catalogs: list[tuple[str, str]] = []
-            for entry in _unwrap((data or {}).get("SearchVideo")):
-                cid = entry.get("cid")
-                title = (entry.get("category_name") or "").strip()
-                if cid and title:
-                    catalogs.append((str(cid), title))
+            data = _gql(
+                SEARCH_ANIMES_QUERY,
+                {"input": {"query": query, "limit": SEARCH_RESULT_LIMIT}},
+            )
+            items = ((data or {}).get("searchAnimes") or {}).get("items") or []
+            catalogs: list[tuple[str, str, str]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                cid = item.get("upstreamCid")
+                title = str(item.get("name") or "").strip()
+                slug = str(item.get("slug") or "").strip()
+                if not cid or int(cid) <= 0 or not title or not slug:
+                    continue
+                catalogs.append((str(cid), slug, title))
 
             if catalogs:
                 with ThreadPoolExecutor(max_workers=min(len(catalogs), 8)) as executor:
                     futures = [
-                        executor.submit(context.run, self._fetch_temporadas, pair[0])
-                        for context, pair in zip(
+                        executor.submit(context.run, _metadata_from_catalog, *catalog)
+                        for context, catalog in zip(
                             (copy_context() for _ in catalogs), catalogs, strict=True
                         )
                     ]
-                    temporada_lists = [future.result() for future in futures]
-
-                for (cid, title), temporadas in zip(catalogs, temporada_lists):
-                    if not temporadas:
-                        results.append(
-                            AnimeMetadata(
-                                title=title,
-                                url=f"{BASE_URL}/anime/{cid}",
-                                source=self.name,
-                                params={"cid": str(cid)},
-                            )
-                        )
-                        continue
-                    for temp in temporadas:
-                        results.append(_temporada_entry(cid, title, temp))
-        except httpx.HTTPError as exc:
+                    for future in futures:
+                        results.extend(future.result())
+        except (httpx.HTTPError, TypeError, ValueError) as exc:
             logger.debug(f"Otakulogia search_anime failed for {query!r}: {exc}")
         return results or _metadata_from_slug_search(query)
 
     def _pick_temporada(self, cid: str, requested_season: int | None) -> tuple[int | None, int]:
         """Return ``(tid, season)`` for the catalog, honoring a requested season.
 
-        Falls back to the first temporada (season inferred from its name) when the
-        catalog is split into seasons; returns ``(None, 1)`` for flat catalogs.
-        The ``tid`` must be an ``int`` — the API rejects a string-typed season id.
+        Falls back to the first season (inferred from its name) when the catalog
+        is split into seasons; returns ``(None, 1)`` for flat catalogs. The
+        ``tid`` must be an ``int`` — the API rejects a string-typed season id.
         """
-        data = _gql(TEMPORADA_QUERY, {"catId": cid})
-        info = (data or {}).get("CheckTemporada")
-        if isinstance(info, str):
-            try:
-                info = json.loads(info)
-            except (ValueError, TypeError):
-                info = None
-        if not isinstance(info, dict) or not info.get("has_temporada"):
+        data = _gql(ANIME_SEASONS_QUERY, {"upstreamCid": int(cid)})
+        catalog = (data or {}).get("animeCatalogDetail")
+        seasons = catalog.get("seasons") if isinstance(catalog, dict) else None
+        candidates = [
+            season
+            for season in seasons or []
+            if isinstance(season, dict) and season.get("upstreamTid") is not None
+        ]
+        if not candidates:
             return None, 1
 
-        temporadas = info.get("temporadas") or []
-        if not temporadas:
-            return None, 1
-
-        def season_of(temp: dict) -> int:
-            return _effective_season(str(temp.get("name") or "")) or 1
+        def season_of(season: dict) -> int:
+            return _effective_season(str(season.get("name") or "")) or 1
 
         if requested_season is not None:
-            for temp in temporadas:
-                if temp.get("tid") is not None and season_of(temp) == requested_season:
-                    return int(temp["tid"]), requested_season
+            for season in candidates:
+                if season_of(season) == requested_season:
+                    return int(season["upstreamTid"]), requested_season
 
-        first = temporadas[0]
-        tid = first.get("tid")
-        return (int(tid) if tid is not None else None), season_of(first)
+        first = candidates[0]
+        return int(first["upstreamTid"]), season_of(first)
 
     def search_episodes(self, anime: str, url: str, params: dict | None) -> list[ScrapedEpisodes]:
         cid = _resolve_cid(url, params)
         if not cid:
             logger.debug(f"Otakulogia: could not resolve cid from {url!r}")
             return []
-
-        if isinstance(params, dict) and params.get("slug"):
-            return self._search_slug_catalog_episodes(anime, cid, params)
 
         requested_season = None
         tid_param = None
@@ -393,75 +356,45 @@ class Otakulogia:
                 tid, season = tid_param, (requested_season or 1)
             else:
                 tid, season = self._pick_temporada(cid, requested_season)
-
-            episodes: dict[int, str] = {}
-            for page in range(1, MAX_PAGES + 1):
-                variables = {"catId": cid, "page": page}
-                if tid is not None:
-                    variables["tid"] = tid
-                data = _gql(BYCAT_QUERY, {"input": variables})
-                batch = _unwrap((data or {}).get("VideoByCatId"))
-                if not batch:
-                    break
-                for index, episode in enumerate(batch):
-                    video_id = episode.get("id")
-                    if not video_id:
-                        continue
-                    number = _episode_number(episode, fallback=len(episodes) + index + 1)
-                    episodes.setdefault(number, f"{BASE_URL}/watch/{video_id}")
-
-            if not episodes:
-                return []
-
-            ordered = sorted(episodes.items())
-            # Otakulogia keeps a continuous episode count across seasons/parts
-            # (e.g. season 3 starts at "EP 25"). Rebase to the local minimum so
-            # each temporada begins at episode 1, as the UI expects.
-            offset = ordered[0][0] - 1
-            titles = [f"Episódio {number - offset}" for number, _ in ordered]
-            urls = [episode_url for _, episode_url in ordered]
-            return [ScrapedEpisodes(titles=titles, urls=urls, source=self.name, season=season)]
-        except httpx.HTTPError as exc:
+            return self._fetch_catalog_episodes(cid, tid, season)
+        except (httpx.HTTPError, TypeError, ValueError) as exc:
             logger.debug(f"Otakulogia search_episodes failed for {anime!r}: {exc}")
             return []
 
-    def _search_slug_catalog_episodes(
-        self, anime: str, cid: str, params: dict
+    def _fetch_catalog_episodes(
+        self, cid: str, tid: int | None, season: int
     ) -> list[ScrapedEpisodes]:
-        """Load episode URLs from the current catalog API for slug-based results."""
-        try:
-            variables = {"upstreamCid": int(cid)}
-            tid = params.get("tid")
-            if tid is not None:
-                variables["upstreamTid"] = int(tid)
-            data = _gql(ANIME_CATALOG_DETAIL_QUERY, variables)
-            catalog = (data or {}).get("animeCatalogDetail")
-            if not isinstance(catalog, dict):
-                return []
-
-            episodes_by_number: dict[int, str] = {}
-            for index, episode in enumerate(catalog.get("episodes") or []):
-                if not isinstance(episode, dict):
-                    continue
-                video_id = episode.get("upstreamId")
-                title = str(episode.get("title") or episode.get("video_ep") or "")
-                if video_id is None:
-                    continue
-                number = _episode_number({"video_ep": title}, fallback=index + 1)
-                episodes_by_number.setdefault(number, f"{BASE_URL}/watch/{video_id}")
-
-            if not episodes_by_number:
-                return []
-
-            ordered = sorted(episodes_by_number.items())
-            offset = ordered[0][0] - 1
-            titles = [f"Episódio {number - offset}" for number, _ in ordered]
-            urls = [episode_url for _, episode_url in ordered]
-            season = int(params.get("season") or 1)
-            return [ScrapedEpisodes(titles=titles, urls=urls, source=self.name, season=season)]
-        except (httpx.HTTPError, TypeError, ValueError) as exc:
-            logger.debug(f"Otakulogia catalog episode fetch failed for {anime!r}: {exc}")
+        """Load episode URLs from the catalog API, rebased to start at episode 1."""
+        variables = {"upstreamCid": int(cid)}
+        if tid is not None:
+            variables["upstreamTid"] = int(tid)
+        data = _gql(ANIME_CATALOG_DETAIL_QUERY, variables)
+        catalog = (data or {}).get("animeCatalogDetail")
+        if not isinstance(catalog, dict):
             return []
+
+        episodes_by_number: dict[int, str] = {}
+        for index, episode in enumerate(catalog.get("episodes") or []):
+            if not isinstance(episode, dict):
+                continue
+            video_id = episode.get("upstreamId")
+            title = str(episode.get("title") or "")
+            if video_id is None:
+                continue
+            number = _episode_number(title, fallback=index + 1)
+            episodes_by_number.setdefault(number, f"{BASE_URL}/watch/{video_id}")
+
+        if not episodes_by_number:
+            return []
+
+        # Otakulogia keeps a continuous episode count across seasons/parts
+        # (e.g. season 3 starts at "EP 25"). Rebase to the local minimum so
+        # each temporada begins at episode 1, as the UI expects.
+        ordered = sorted(episodes_by_number.items())
+        offset = ordered[0][0] - 1
+        titles = [f"Episódio {number - offset}" for number, _ in ordered]
+        urls = [episode_url for _, episode_url in ordered]
+        return [ScrapedEpisodes(titles=titles, urls=urls, source=self.name, season=season)]
 
     def search_player_src(self, url: str, container: list, event) -> None:
         try:
