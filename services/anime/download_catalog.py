@@ -216,6 +216,42 @@ class DownloadCatalog:
             return None
         return matches[0] if matches else None
 
+    def list_episodes(
+        self,
+        anilist_id: int | None,
+        *,
+        anime_title: str | None = None,
+        season: int | None = None,
+        variant: str | None = None,
+    ) -> list[DownloadedEpisode]:
+        """Return every valid downloaded episode for one identity.
+
+        Matching mirrors :meth:`find_episode`: an AniList ID is authoritative,
+        while a title-only lookup keeps legacy records usable. Results are
+        deduplicated and sorted by episode number.
+        """
+        if anilist_id is None and anime_title is None:
+            return []
+        database = self.load_database()
+        by_number: dict[int, DownloadedEpisode] = {}
+        for title, history in database.anime.items():
+            if anilist_id is None and title != anime_title:
+                continue
+            for number, episode in history.episodes.items():
+                if episode.status != "success":
+                    continue
+                record_id = episode.anilist_id or history.anilist_id
+                if record_id != anilist_id:
+                    continue
+                record_season = episode.season or history.season
+                if season is not None and record_season != season:
+                    continue
+                if variant is not None and episode.variant != variant:
+                    continue
+                if is_valid_media_file(self.episode_path(episode)):
+                    by_number.setdefault(number, episode)
+        return [by_number[number] for number in sorted(by_number)]
+
     def reconcile_episode(
         self,
         anime_title: str,

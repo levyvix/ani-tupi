@@ -186,6 +186,83 @@ class TestGetDownloadedEpisodes:
 
 
 # ---------------------------------------------------------------------------
+# get_downloaded_episodes_by_identity
+# ---------------------------------------------------------------------------
+
+
+class TestGetDownloadedEpisodesByIdentity:
+    def _record(self, episode_number: int, file_path: Path, anilist_id: int = 42):
+        return DownloadedEpisode(
+            episode_number=episode_number,
+            file_path=file_path,
+            file_size_mb=100.0,
+            source="animefire",
+            downloaded_at=datetime.now(),
+            status="success",
+            anilist_id=anilist_id,
+        )
+
+    def test_finds_airing_downloads_under_anilist_directory(self, svc):
+        anime_dir = svc.download_dir / "anilist-42"
+        ep5 = _add_episode_file(anime_dir, 5)
+        ep6 = _add_episode_file(anime_dir, 6)
+
+        db = AnimeDownloadDatabase()
+        db.anime["Saved Title"] = AnimeDownloadHistory(
+            anime_title="Saved Title",
+            anilist_id=42,
+            episodes={
+                5: self._record(5, ep5),
+                6: self._record(6, ep6),
+            },
+        )
+        _write_db(svc.db_path, db)
+
+        result = svc.get_downloaded_episodes_by_identity(42)
+
+        assert [(number, path) for number, path in result] == [(5, ep5), (6, ep6)]
+
+    def test_ignores_other_identities(self, svc):
+        anime_dir = svc.download_dir / "anilist-42"
+        ep1 = _add_episode_file(anime_dir, 1)
+
+        db = AnimeDownloadDatabase()
+        db.anime["Other"] = AnimeDownloadHistory(
+            anime_title="Other",
+            anilist_id=99,
+            episodes={1: self._record(1, ep1, anilist_id=99)},
+        )
+        _write_db(svc.db_path, db)
+
+        assert svc.get_downloaded_episodes_by_identity(42) == []
+
+    def test_ignores_missing_or_invalid_files(self, svc):
+        anime_dir = svc.download_dir / "anilist-42"
+        anime_dir.mkdir()
+        incomplete = anime_dir / "1.mkv"
+        incomplete.write_bytes(b"x")  # below MIN_VALID_FILE_BYTES
+        ep2 = _add_episode_file(anime_dir, 2)
+
+        db = AnimeDownloadDatabase()
+        db.anime["Saved Title"] = AnimeDownloadHistory(
+            anime_title="Saved Title",
+            anilist_id=42,
+            episodes={
+                1: self._record(1, incomplete),
+                2: self._record(2, ep2),
+            },
+        )
+        _write_db(svc.db_path, db)
+
+        result = svc.get_downloaded_episodes_by_identity(42)
+
+        assert [number for number, _ in result] == [2]
+
+    def test_returns_empty_without_identity_or_title(self, svc):
+        assert svc.get_downloaded_episodes_by_identity(None) == []
+
+
+# ---------------------------------------------------------------------------
 # get_episode_metadata
 # ---------------------------------------------------------------------------
 

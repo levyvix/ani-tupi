@@ -165,11 +165,6 @@ class CacheSettings(BaseModel):
 class SearchSettings(BaseModel):
     """Anime search configuration."""
 
-    progressive_search_min_words: int = Field(
-        1,  # Changed from 2 to support single-word anime like "Dandadan"
-        ge=1,
-        description="Número mínimo de palavras usadas na busca progressiva",
-    )
     incremental_max_results: int = Field(
         20,
         ge=1,

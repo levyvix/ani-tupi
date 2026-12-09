@@ -23,6 +23,11 @@ from utils.persistence import JSONStore
 
 logger = get_logger(__name__)
 
+# Escape hatch offered when the local selector is opened from a flow that can
+# also stream (for example the AniList airing menu).
+ONLINE_EPISODES_OPTION = "🌐 Buscar episódios online"
+_ONLINE = object()
+
 
 def _sanitize_title(raw_title: str) -> str:
     """Sanitize anime title to prevent path traversal."""
@@ -75,6 +80,27 @@ def _format_anime_list(service: LocalAnimeService, anime_titles: list[str]) -> l
     return anime_list_with_counts
 
 
+def _episodes_for_anime(
+    service: LocalAnimeService,
+    anime_title: str,
+    anilist_id: int | None,
+) -> list[tuple[int, Path]]:
+    """Return downloaded episodes, preferring the AniList identity.
+
+    The airing monitor stores files under ``anilist-<id>`` and may use a
+    different display title than the one the user is browsing, so identity is
+    the reliable key. Title lookup remains as a fallback for legacy downloads.
+    """
+    if anilist_id is not None:
+        episodes = service.get_downloaded_episodes_by_identity(
+            anilist_id,
+            anime_title=anime_title,
+        )
+        if episodes:
+            return episodes
+    return service.get_downloaded_episodes(anime_title)
+
+
 def _select_episode_action(selected_title: str, selected_ep_num: int) -> str | None:
     """Show episode action menu before playback."""
     opts = ["▶️  Assistir agora", "🗑️  Apagar episódio"]
@@ -83,6 +109,46 @@ def _select_episode_action(selected_title: str, selected_ep_num: int) -> str | N
         msg=f"📺 {selected_title} - Episódio {selected_ep_num}",
         enable_search=False,
     )
+
+
+def _select_downloaded_episode(
+    anime_title: str,
+    episodes: list[tuple[int, Path]],
+    *,
+    continue_from: int | None,
+    allow_online: bool,
+) -> int | object | None:
+    """Show the downloaded-episode selector.
+
+    ``continue_from`` is the last watched episode number (1-indexed). When a
+    downloaded episode continues the viewing order, it is offered first so the
+    common "continue where I left off" path is a single selection.
+    """
+    numbers = [number for number, _ in episodes]
+    options: list[str] = []
+    option_map: dict[str, int] = {}
+
+    if continue_from is not None:
+        next_number = next((number for number in numbers if number >= continue_from + 1), None)
+        if next_number is not None:
+            label = f"▶️  Continuar do episódio {next_number}"
+            options.append(label)
+            option_map[label] = next_number
+
+    for number in numbers:
+        label = f"Episódio {number}"
+        options.append(label)
+        option_map[label] = number
+
+    if allow_online:
+        options.append(ONLINE_EPISODES_OPTION)
+
+    selection = menu_navigate(options, msg=f"📂 {anime_title} - Selecione um episódio")
+    if selection is None:
+        return None
+    if selection == ONLINE_EPISODES_OPTION:
+        return _ONLINE
+    return option_map[selection]
 
 
 def _show_post_playback_menu(
@@ -105,6 +171,207 @@ def _show_post_playback_menu(
         ],
     )
     return menu_navigate(opts, msg="O que quer fazer agora?", enable_search=False)
+
+
+def _delete_downloaded_episode(
+    service: LocalAnimeService,
+    anime_title: str,
+    episode_num: int,
+    anilist_id: int | None,
+) -> None:
+    """Delete one downloaded episode and report the outcome."""
+    try:
+        if anilist_id is None:
+            deleted = service.delete_episode(anime_title, episode_num)
+        else:
+            deleted = service.delete_episode(anime_title, episode_num, anilist_id=anilist_id)
+    except Exception as exc:
+        logger.warning(f"⚠️  Erro ao apagar episódio: {exc}")
+        return
+
+    if deleted:
+        logger.info(f"🗑️  Episódio {episode_num} apagado")
+    else:
+        logger.info("❌ Episódio não encontrado para apagar")
+
+
+def _run_episode_loop(
+    service: LocalAnimeService,
+    anime_title: str,
+    *,
+    anilist_id: int | None = None,
+    selected_episode: int | None = None,
+    continue_from: int | None = None,
+    allow_online: bool = False,
+    confirm_action: bool = True,
+) -> bool:
+    """Run the downloaded-episode selector and playback loop for one anime.
+
+    Returns ``False`` only when the user asked to search online instead; the
+    caller is then responsible for falling back to the online flow.
+    """
+    while True:
+        try:
+            episodes = _episodes_for_anime(service, anime_title, anilist_id)
+        except (FileNotFoundError, ValueError):
+            logger.info(f"❌ Anime não encontrado: {anime_title}")
+            return True
+
+        if not episodes:
+            logger.info(f"❌ Nenhum episódio encontrado para {anime_title}")
+            return True
+
+        episode_numbers = [ep_num for ep_num, _ in episodes]
+        if selected_episode not in episode_numbers:
+            selected_episode = None
+
+        # Episode selection + per-episode menu
+        if selected_episode is None:
+            choice = _select_downloaded_episode(
+                anime_title,
+                episodes,
+                continue_from=continue_from,
+                allow_online=allow_online,
+            )
+            if choice is _ONLINE:
+                return False
+            if choice is None:
+                return True
+            selected_episode = choice
+
+            if confirm_action:
+                episode_action = _select_episode_action(anime_title, selected_episode)
+                if not episode_action:
+                    selected_episode = None
+                    continue
+
+                if episode_action == "🗑️  Apagar episódio":
+                    _delete_downloaded_episode(service, anime_title, selected_episode, anilist_id)
+                    selected_episode = None
+                    continue
+
+        ep_path = next(
+            (file_path for ep_num, file_path in episodes if ep_num == selected_episode), None
+        )
+        if not ep_path:
+            logger.info("❌ Episódio não encontrado")
+            selected_episode = None
+            continue
+
+        player = VideoPlayer()
+        file_url = f"file://{ep_path.resolve()}"
+
+        logger.info(f"\n▶️  Reproduzindo: {anime_title} - Episódio {selected_episode}")
+        logger.info(f"   Arquivo: {ep_path}")
+
+        playback_result = player.play_episode(
+            url=file_url,
+            anime_title=anime_title,
+            episode_number=selected_episode,
+            total_episodes=None,
+            source="local",
+            use_ipc=True,
+        )
+
+        final_episode = selected_episode
+        if (
+            playback_result
+            and isinstance(playback_result.data, dict)
+            and isinstance(playback_result.data.get("episode"), int)
+        ):
+            final_episode = playback_result.data["episode"]
+
+        final_ep_path = next(
+            (file_path for ep_num, file_path in episodes if ep_num == final_episode),
+            ep_path,
+        )
+
+        if anilist_id is None:
+            anilist_id = _discover_anilist_id(anime_title)
+
+        from commands.anime import handle_post_playback_confirmation
+
+        confirmed = handle_post_playback_confirmation(
+            anime_title=anime_title,
+            episode_number=final_episode,
+            num_episodes=None,
+            anilist_id=anilist_id,
+            source="local",
+            is_local=True,
+            file_path=final_ep_path,
+        )
+        if confirmed:
+            continue_from = max(continue_from or 0, final_episode)
+
+        post_playback_action = _show_post_playback_menu(episodes, final_episode)
+        current_idx = next(
+            (i for i, (ep_num, _) in enumerate(episodes) if ep_num == final_episode),
+            None,
+        )
+
+        if not post_playback_action:
+            selected_episode = None
+            continue
+
+        if post_playback_action == "📂 Voltar à biblioteca local":
+            return True
+
+        if is_next(post_playback_action) and current_idx is not None:
+            selected_episode = (
+                episodes[current_idx + 1][0] if current_idx < len(episodes) - 1 else None
+            )
+            continue
+
+        if is_prev(post_playback_action) and current_idx is not None:
+            selected_episode = episodes[current_idx - 1][0] if current_idx > 0 else None
+            continue
+
+        if is_replay(post_playback_action):
+            selected_episode = final_episode
+            continue
+
+        if post_playback_action == "📚 Voltar à biblioteca do anime":
+            selected_episode = None
+            continue
+
+        if post_playback_action == "🗑️  Apagar episódio atual":
+            _delete_downloaded_episode(service, anime_title, final_episode, anilist_id)
+            selected_episode = None
+            continue
+
+
+def play_downloaded_episodes(
+    anime_title: str,
+    *,
+    anilist_id: int | None = None,
+    continue_from: int | None = None,
+    allow_online: bool = False,
+) -> bool:
+    """Open the downloaded-episode selector for one anime.
+
+    Returns ``True`` when the local flow handled the session. Returns ``False``
+    when there are no downloaded episodes or the user chose to search online;
+    callers should then fall back to the regular online playback flow.
+
+    ``continue_from`` is the last watched episode number (1-indexed), used to
+    offer "continue from where I left off" first.
+    """
+    service = LocalAnimeService()
+    try:
+        episodes = _episodes_for_anime(service, anime_title, anilist_id)
+    except (FileNotFoundError, ValueError):
+        return False
+    if not episodes:
+        return False
+
+    return _run_episode_loop(
+        service,
+        anime_title,
+        anilist_id=anilist_id,
+        continue_from=continue_from,
+        allow_online=allow_online,
+        confirm_action=False,
+    )
 
 
 def handle_local_library_playback(args) -> None:
@@ -136,142 +403,4 @@ def handle_local_library_playback(args) -> None:
             return
 
         selected_title = _extract_selected_title(selected)
-        selected_ep_num: int | None = None
-        anilist_id: int | None = None
-
-        # Episode loop for selected anime
-        while True:
-            try:
-                episodes = service.get_downloaded_episodes(selected_title)
-            except FileNotFoundError:
-                logger.info(f"❌ Anime não encontrado: {selected_title}")
-                break
-
-            if not episodes:
-                logger.info(f"❌ Nenhum episódio encontrado para {selected_title}")
-                break
-
-            episode_numbers = [ep_num for ep_num, _ in episodes]
-            if selected_ep_num not in episode_numbers:
-                selected_ep_num = None
-
-            # Episode selection + per-episode menu
-            if selected_ep_num is None:
-                episode_options = [f"Episódio {ep_num}" for ep_num in episode_numbers]
-                selected_ep_str = menu_navigate(
-                    episode_options,
-                    msg=f"📂 {selected_title} - Selecione um episódio",
-                )
-                if not selected_ep_str:
-                    break  # Back to local library anime list
-
-                selected_ep_num = int(selected_ep_str.split()[1])
-                episode_action = _select_episode_action(selected_title, selected_ep_num)
-
-                if not episode_action:
-                    selected_ep_num = None
-                    continue
-
-                if episode_action == "🗑️  Apagar episódio":
-                    deleted = service.delete_episode(selected_title, selected_ep_num)
-                    if deleted:
-                        logger.info(f"🗑️  Episódio {selected_ep_num} apagado")
-                    else:
-                        logger.info("❌ Episódio não encontrado para apagar")
-                    selected_ep_num = None
-                    continue
-
-            ep_path = next(
-                (file_path for ep_num, file_path in episodes if ep_num == selected_ep_num), None
-            )
-            if not ep_path:
-                logger.info("❌ Episódio não encontrado")
-                selected_ep_num = None
-                continue
-
-            player = VideoPlayer()
-            file_url = f"file://{ep_path.resolve()}"
-
-            logger.info(f"\n▶️  Reproduzindo: {selected_title} - Episódio {selected_ep_num}")
-            logger.info(f"   Arquivo: {ep_path}")
-
-            playback_result = player.play_episode(
-                url=file_url,
-                anime_title=selected_title,
-                episode_number=selected_ep_num,
-                total_episodes=None,
-                source="local",
-                use_ipc=True,
-            )
-
-            final_episode = selected_ep_num
-            if (
-                playback_result
-                and isinstance(playback_result.data, dict)
-                and isinstance(playback_result.data.get("episode"), int)
-            ):
-                final_episode = playback_result.data["episode"]
-
-            final_ep_path = next(
-                (file_path for ep_num, file_path in episodes if ep_num == final_episode),
-                ep_path,
-            )
-
-            if anilist_id is None:
-                anilist_id = _discover_anilist_id(selected_title)
-
-            from commands.anime import handle_post_playback_confirmation
-
-            handle_post_playback_confirmation(
-                anime_title=selected_title,
-                episode_number=final_episode,
-                num_episodes=None,
-                anilist_id=anilist_id,
-                source="local",
-                is_local=True,
-                file_path=final_ep_path,
-            )
-
-            post_playback_action = _show_post_playback_menu(episodes, final_episode)
-            current_idx = next(
-                (i for i, (ep_num, _) in enumerate(episodes) if ep_num == final_episode),
-                None,
-            )
-
-            if not post_playback_action:
-                selected_ep_num = None
-                continue
-
-            if post_playback_action == "📂 Voltar à biblioteca local":
-                break
-
-            if is_next(post_playback_action) and current_idx is not None:
-                selected_ep_num = (
-                    episodes[current_idx + 1][0] if current_idx < len(episodes) - 1 else None
-                )
-                continue
-
-            if is_prev(post_playback_action) and current_idx is not None:
-                selected_ep_num = episodes[current_idx - 1][0] if current_idx > 0 else None
-                continue
-
-            if is_replay(post_playback_action):
-                selected_ep_num = final_episode
-                continue
-
-            if post_playback_action == "📚 Voltar à biblioteca do anime":
-                selected_ep_num = None
-                continue
-
-            if post_playback_action == "🗑️  Apagar episódio atual":
-                if anilist_id is None:
-                    deleted = service.delete_episode(selected_title, final_episode)
-                else:
-                    deleted = service.delete_episode(
-                        selected_title, final_episode, anilist_id=anilist_id
-                    )
-                if deleted:
-                    logger.info(f"🗑️  Episódio {final_episode} apagado")
-                else:
-                    logger.info("❌ Episódio não encontrado para apagar")
-                selected_ep_num = None
+        _run_episode_loop(service, selected_title)

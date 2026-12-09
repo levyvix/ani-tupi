@@ -47,7 +47,6 @@ def test_search_returns_partial_results_and_discards_late_source(monkeypatch):
         SimpleNamespace(
             performance=SimpleNamespace(http_timeout=0.02),
             plugins=SimpleNamespace(priority_order=["fast", "slow"]),
-            search=SimpleNamespace(progressive_search_min_words=1),
             cache=SimpleNamespace(search_cache_ttl_seconds=60),
         ),
     )
@@ -113,7 +112,6 @@ def test_completed_source_results_keep_configured_priority_order(monkeypatch):
         SimpleNamespace(
             performance=SimpleNamespace(http_timeout=1),
             plugins=SimpleNamespace(priority_order=["higher-priority", "lower-priority"]),
-            search=SimpleNamespace(progressive_search_min_words=1),
             cache=SimpleNamespace(search_cache_ttl_seconds=60),
         ),
     )
