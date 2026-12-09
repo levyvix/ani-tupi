@@ -2,13 +2,14 @@ from utils.logging import get_logger
 import base64
 import json
 import re
-import time
 import urllib.parse
 from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
+from scrapers.core.media_wait import wait_for_media_url
+from scrapers.core.search_deadline import bounded_timeout
 from scrapers.core.selenium_driver import SeleniumWebDriver
 from scrapers.core.blogger_resolver import resolve_blogger_token
 from scrapers.plugins.utils import (
@@ -179,40 +180,15 @@ class AnRoll:
         # challenge sets the cookies that unlock the real googlevideo sources).
         # The real URL is also bound to the requesting User-Agent, so Selenium must
         # use the SAME UA the video player (mpv) will replay it with.
-        from selenium.webdriver.common.by import By
-
         try:
             with SeleniumWebDriver(user_agent=HEADERS["User-Agent"]) as driver:
                 driver.driver.get(url)
-                time.sleep(5)  # allow Cloudflare challenge + iframe to load
-
-                iframe = None
-                for f in driver.driver.find_elements(By.TAG_NAME, "iframe"):
-                    if "anidrive" in (f.get_attribute("src") or ""):
-                        iframe = f
-                        break
-                if iframe is None:
-                    raise ValueError("Anroll: anidrive iframe not found on episode page")
-                driver.driver.switch_to.frame(iframe)
-
-                video_url = None
-                for _ in range(40):
-                    if event.is_set():
-                        return
-                    sources = driver.driver.execute_script("""
-                        try {
-                            var pl = jwplayer().getPlaylist();
-                            if (pl && pl[0] && pl[0].sources)
-                                return pl[0].sources.map(function(s){ return s.file; });
-                        } catch(e) { return null; }
-                        return null;
-                    """)
-                    if sources:
-                        real = [s for s in sources if s and "pro.mp4" not in s]
-                        if real:
-                            video_url = real[0]
-                            break
-                    time.sleep(0.5)
+                video_url, _ = wait_for_media_url(
+                    driver,
+                    r"(googlevideo\.com|\.m3u8)",
+                    timeout=bounded_timeout(10),
+                    event=event,
+                )
 
             if not video_url:
                 raise ValueError("Anroll: real video source not resolved (bot detected)")
