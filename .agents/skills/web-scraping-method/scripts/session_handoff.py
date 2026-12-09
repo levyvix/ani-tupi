@@ -37,9 +37,7 @@ def get_session(entry_url: str, marker: str | None = None, wait_for_login: bool 
         }
         try:
             # Installed Chrome first: less fingerprintable than bundled Chromium.
-            context = p.chromium.launch_persistent_context(
-                profile, channel="chrome", **options
-            )
+            context = p.chromium.launch_persistent_context(profile, channel="chrome", **options)
         except Exception as error:
             print(f"installed Chrome unavailable ({error}); falling back to bundled Chromium")
             context = p.chromium.launch_persistent_context(profile, **options)
@@ -52,16 +50,12 @@ def get_session(entry_url: str, marker: str | None = None, wait_for_login: bool 
 
         if wait_for_login:
             print("Sign in in the opened window. Waiting for the URL to leave login...")
-            page.wait_for_function(
-                "!/login|signin|auth/i.test(location.pathname)", timeout=300_000
-            )
+            page.wait_for_function("!/login|signin|auth/i.test(location.pathname)", timeout=300_000)
 
         if marker:
             page.wait_for_selector(marker, timeout=90_000)
         else:
-            page.wait_for_function(
-                f"!/{CHALLENGE}/i.test(document.title)", timeout=90_000
-            )
+            page.wait_for_function(f"!/{CHALLENGE}/i.test(document.title)", timeout=90_000)
 
         state = {
             "cookies": {c["name"]: c["value"] for c in context.cookies()},
