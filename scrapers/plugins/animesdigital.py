@@ -7,7 +7,6 @@ episodes will not be displayed on the page and cannot be fetched.
 The parameter enables proper episode ordering from 1 to end.
 """
 
-import asyncio
 import base64
 import json
 from utils.logging import get_logger
@@ -21,9 +20,9 @@ import httpx
 from bs4 import BeautifulSoup
 from thefuzz import fuzz
 
-from scrapers.core.selenium_driver import SeleniumWebDriver
 from scrapers.plugins.utils import (
     extract_anivideo_hls,
+    fetch_html,
     get_shared_http_client,
     http_get_with_retry,
     http_request_with_retry,
@@ -337,26 +336,18 @@ class AnimesDigital:
         for audio_type in ["legendado", "dublado"]:
             slug = complete_slug if audio_type == "legendado" else f"{complete_slug}-dublado"
             url = _ensure_odr_param(f"https://animesdigital.org/anime/a/{slug}")
-            try:
-                try:
-                    loop = asyncio.get_running_loop()
-                    with ThreadPoolExecutor(max_workers=1) as executor:
-
-                        def _fetch_url(u: str = url) -> object:
-                            with SeleniumWebDriver() as driver:
-                                return driver.fetch(u)
-
-                        tree = loop.run_until_complete(
-                            loop.run_in_executor(executor, copy_context().run, _fetch_url)
-                        )
-                except RuntimeError:
-                    with SeleniumWebDriver() as driver:
-                        tree = driver.fetch(url)
-
-                if tree.select("div.item_ep"):
-                    self._merge_into(all_anime, query, audio_type, url)
-            except (AttributeError, KeyError, ValueError, IndexError) as e:
-                logger.debug(f"Complete slug failed for '{slug}': {e}")
+            result = fetch_html(
+                url, marker="item_ep", headers=BROWSER_HEADERS, timeout=REQUEST_TIMEOUT
+            )
+            if result.ok:
+                self._merge_into(all_anime, query, audio_type, url)
+            else:
+                logger.debug(
+                    "Complete slug fetch failed for '%s' via %s: %s",
+                    slug,
+                    result.via,
+                    result.error,
+                )
         return all_anime
 
     def _add_deduplicated(self, all_anime: dict) -> list[AnimeMetadata]:
