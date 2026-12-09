@@ -55,11 +55,14 @@ docs/
 # AI / editor tooling (local only)
 .codex/
 .rtk/
-.cursor/
 .opencode/
-
-.claude/
 openspec/
+
+# Shared agent instructions are tracked; personal rules stay local.
+.cursor/*
+!.cursor/rules/
+.claude/*
+!.claude/skills/
 
 # images i accidentaly take with 's'
 *.jpg
