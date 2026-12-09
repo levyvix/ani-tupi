@@ -119,6 +119,29 @@ def _handle_status_change(anilist_id: int) -> None:
     pause()
 
 
+def _play_downloaded_episodes_if_available(
+    anime_title: str,
+    anilist_id: int,
+    anilist_progress: int,
+) -> bool:
+    """Open the local selector when the airing monitor already downloaded episodes.
+
+    Returns True when the local flow handled the session. Returns False when the
+    anime has no downloads or the user asked to search online, so the caller can
+    fall back to the regular scraper flow.
+    """
+    from commands.local_anime import play_downloaded_episodes
+    from services.anime.episode_service import read_local_progress
+
+    continue_from = max(anilist_progress or 0, read_local_progress(anime_title))
+    return play_downloaded_episodes(
+        anime_title,
+        anilist_id=anilist_id,
+        continue_from=continue_from,
+        allow_online=True,
+    )
+
+
 def run_anime_actions(
     anime_title: str,
     anilist_id: int,
@@ -148,6 +171,8 @@ def run_anime_actions(
             return  # ESC → back to anime list
 
         if action == "watch":
+            if _play_downloaded_episodes_if_available(anime_title, anilist_id, anilist_progress):
+                return  # terminal action; local playback already ran
             anilist_anime_flow(
                 anime_title,
                 anilist_id,

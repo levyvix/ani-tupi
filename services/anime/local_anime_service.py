@@ -64,6 +64,30 @@ class LocalAnimeService:
         """Compatibility alias for callers that use lookup terminology."""
         return self.find_episode(*args, **kwargs)
 
+    def get_downloaded_episodes_by_identity(
+        self,
+        anilist_id: int | None,
+        *,
+        anime_title: str | None = None,
+        season: int | None = None,
+        variant: str | None = None,
+    ) -> list[tuple[int, Path]]:
+        """Return valid downloaded episodes resolved by AniList identity.
+
+        Unlike :meth:`get_downloaded_episodes`, this does not depend on the
+        library directory being named after the title, so downloads stored
+        under ``anilist-<id>`` (for example the airing monitor's output) are
+        found even when the AniList search title differs from the saved one.
+        """
+        catalog = self._catalog()
+        records = catalog.list_episodes(
+            anilist_id,
+            anime_title=anime_title,
+            season=season,
+            variant=variant,
+        )
+        return [(record.episode_number, catalog.episode_path(record)) for record in records]
+
     def find_episode_path(
         self,
         anilist_id: int | None,

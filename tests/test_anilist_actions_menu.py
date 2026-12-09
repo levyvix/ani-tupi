@@ -109,6 +109,7 @@ class TestActionLoop:
             patch.object(cmd, "anilist_main_menu", side_effect=[("cool anime", 42), None]),
             patch.object(menus, "menu_navigate", side_effect=action_selections),
             patch.object(cmd, "anilist_anime_flow") as watch,
+            patch.object(cmd, "_play_downloaded_episodes_if_available", return_value=False),
             patch.object(cmd, "pause"),
             patch.object(cmd, "webbrowser") as browser,
         ):
@@ -161,6 +162,22 @@ class TestActionLoop:
             pass
         watch.assert_not_called()
         client.change_status.assert_not_called()
+
+    def test_watch_prefers_downloaded_episodes(self, anime_info):
+        """When the airing monitor already downloaded episodes, skip the scraper flow."""
+        client = _make_client()
+        client.get_anime_by_id.return_value = anime_info
+        with (
+            patch.object(svc_anilist, "anilist_client", client),
+            patch.object(cmd, "anilist_main_menu", side_effect=[("cool anime", 42), None]),
+            patch.object(menus, "menu_navigate", side_effect=["▶️  Assistir agora"]),
+            patch.object(cmd, "anilist_anime_flow") as watch,
+            patch.object(cmd, "_play_downloaded_episodes_if_available", return_value=True) as local,
+        ):
+            cmd.anilist_menu(Namespace(debug=False))
+
+        local.assert_called_once_with("cool anime", 42, 3)
+        watch.assert_not_called()
 
 
 class TestHandleStatusChange:
