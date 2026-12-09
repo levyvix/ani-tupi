@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 from thefuzz import fuzz
 
 from scrapers.plugins.utils import (
+    FetchResult,
     extract_anivideo_hls,
     fetch_html,
     get_shared_http_client,
@@ -47,6 +48,11 @@ BROWSER_HEADERS = {
     "Referer": "https://animesdigital.org",
 }
 
+# Raw-text marker for a rendered episode card. The bare ``item_ep`` substring
+# also appears in the pagination JS skeleton, but that occurrence carries an
+# extra ``loading`` class, so this exact snippet only matches real cards.
+EPISODE_CARD_MARKER = 'class="item_ep b_flex"'
+
 API_HEADERS = {
     "User-Agent": USER_AGENT,
     "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -67,6 +73,11 @@ def _ensure_odr_param(url: str) -> str:
     if "odr=" in url:
         return url
     return url + ("&odr=1" if "?" in url else "?odr=1")
+
+
+def _should_open_browser_for_slug(failed: FetchResult) -> bool:
+    """Open a browser unless the slug is definitively absent (404/410)."""
+    return failed.status not in (404, 410)
 
 
 def _strip_audio_marker(title: str) -> str:
@@ -337,7 +348,11 @@ class AnimesDigital:
             slug = complete_slug if audio_type == "legendado" else f"{complete_slug}-dublado"
             url = _ensure_odr_param(f"https://animesdigital.org/anime/a/{slug}")
             result = fetch_html(
-                url, marker="item_ep", headers=BROWSER_HEADERS, timeout=REQUEST_TIMEOUT
+                url,
+                marker=EPISODE_CARD_MARKER,
+                headers=BROWSER_HEADERS,
+                timeout=REQUEST_TIMEOUT,
+                browser_for=_should_open_browser_for_slug,
             )
             if result.ok:
                 self._merge_into(all_anime, query, audio_type, url)
