@@ -1,19 +1,21 @@
 """Tests for the Otakulogia GraphQL scraper.
 
 Only the external boundary (the GraphQL POST) is mocked; the plugin's request
-building, JSON-scalar unwrapping, season selection and quality ordering all run
+building, season expansion, deadline propagation and quality ordering all run
 for real.
 """
 
 import pytest
+import httpx
 from unittest.mock import MagicMock, patch
 
+from models.models import AnimeMetadata
 from scrapers.plugins.otakulogia import Otakulogia
 from scrapers.core.search_deadline import current_search_deadline, use_search_deadline
 
 
 def _wrapped(records: list[dict]) -> dict:
-    """Mimic the API's random-keyed wrapper around the record array."""
+    """Mimic the API's random-keyed wrapper around a JSON-scalar array."""
     return {"RANDOM_key_9f": records}
 
 
@@ -23,36 +25,20 @@ def _response(data: dict) -> MagicMock:
     return response
 
 
-def _router(routes: dict[str, dict]):
-    """Build an ``http_request_with_retry`` side effect keyed by operation name."""
+SEARCH_ITEMS = [
+    {"upstreamCid": 8160, "name": "Naruto SD", "slug": "naruto-sd"},
+    {"upstreamCid": 1216, "name": "Naruto: Blood Prison", "slug": "naruto-blood-prison"},
+]
 
-    def side_effect(method, url, **kwargs):
-        query = kwargs["json"]["query"]
-        for op, data in routes.items():
-            if op in query:
-                return _response(data)
-        raise AssertionError(f"unexpected query: {query}")
-
-    return side_effect
-
-
-SEARCH_RECORDS = [
-    {"cid": "8160", "category_name": "Naruto SD"},
-    {"cid": "1216", "category_name": "Naruto: Blood Prison"},
+SEASONS = [
+    {"upstreamTid": 4710, "name": "Temporada 01 | Legendado"},
+    {"upstreamTid": 7035, "name": "Temporada 03 | Legendado"},
 ]
 
 FLAT_EPISODES = [
-    {"id": "3", "video_ep": "EP 2 | LEG"},
-    {"id": "1", "video_ep": "EP 1 | LEG"},
+    {"upstreamId": 3, "title": "EP 2 | LEG"},
+    {"upstreamId": 1, "title": "EP 1 | LEG"},
 ]
-
-TEMPORADAS = {
-    "has_temporada": True,
-    "temporadas": [
-        {"tid": 4710, "name": "Temporada 01 | Legendado"},
-        {"tid": 7035, "name": "Temporada 03 | Legendado"},
-    ],
-}
 
 
 def _event() -> MagicMock:
@@ -61,77 +47,74 @@ def _event() -> MagicMock:
     return event
 
 
+def _router(items, seasons_by_cid, episodes_by_cid=None, anime_by_slug=None):
+    """Build an ``http_request_with_retry`` side effect keyed by operation."""
+
+    def side_effect(method, url, **kwargs):
+        query = kwargs["json"]["query"]
+        variables = kwargs["json"]["variables"]
+        if "SearchAnimes" in query:
+            return _response({"searchAnimes": {"total": len(items), "items": items}})
+        if "AnimeBySlug" in query:
+            return _response({"animeBySlug": anime_by_slug})
+        if "AnimeCatalogDetail" in query:
+            cid = variables["upstreamCid"]
+            if "episodes" in query:
+                return _response(
+                    {"animeCatalogDetail": {"episodes": (episodes_by_cid or {}).get(cid, [])}}
+                )
+            return _response(
+                {"animeCatalogDetail": {"seasons": (seasons_by_cid or {}).get(cid, [])}}
+            )
+        raise AssertionError(f"unexpected query: {query}")
+
+    return side_effect
+
+
 class TestOtakulogiaScraper:
     def setup_method(self):
         self.scraper = Otakulogia()
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_anime_returns_results(self, mock_req):
-        mock_req.side_effect = _router(
-            {
-                "SearchVideo": {"SearchVideo": _wrapped(SEARCH_RECORDS)},
-                "CheckTemporada": {"CheckTemporada": {"has_temporada": False}},
-            }
-        )
+    def test_search_anime_returns_one_entry_per_season(self, mock_req):
+        mock_req.side_effect = _router(SEARCH_ITEMS, {8160: SEASONS, 1216: SEASONS})
 
         results = self.scraper.search_anime("naruto")
 
-        assert len(results) == 2
+        assert len(results) == 4
+        sd = next(r for r in results if r.title == "Naruto SD Temporada 3 Legendado")
+        assert sd.url == "https://otakulogia.com/anime/naruto-sd"
+        assert sd.source == "otakulogia"
+        assert sd.params == {
+            "cid": "8160",
+            "slug": "naruto-sd",
+            "tid": 7035,
+            "season": 3,
+        }
+
+    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
+    def test_search_anime_flat_catalog_yields_single_entry(self, mock_req):
+        mock_req.side_effect = _router(SEARCH_ITEMS, {})
+
+        results = self.scraper.search_anime("naruto")
+
         titles = {r.title for r in results}
         assert titles == {"Naruto SD", "Naruto: Blood Prison"}
         sd = next(r for r in results if r.title == "Naruto SD")
-        assert sd.url == "https://otakulogia.com/anime/8160"
-        assert sd.params == {"cid": "8160"}
-        assert sd.source == "otakulogia"
-
-    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_deadline_propagates_to_parallel_season_requests(self, mock_req):
-        mock_req.side_effect = _router({"SearchVideo": {"SearchVideo": _wrapped(SEARCH_RECORDS)}})
-        observed_deadlines = []
-
-        def fetch_temporadas(_cid):
-            observed_deadlines.append(current_search_deadline())
-            return []
-
-        with patch.object(self.scraper, "_fetch_temporadas", side_effect=fetch_temporadas):
-            with use_search_deadline(123.0):
-                results = self.scraper.search_anime("naruto")
-
-        assert len(results) == 2
-        assert observed_deadlines == [123.0, 123.0]
+        assert sd.url == "https://otakulogia.com/anime/naruto-sd"
+        assert sd.params == {"cid": "8160", "slug": "naruto-sd"}
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_anime_falls_back_to_slug_catalog(self, mock_req):
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response({"SearchVideo": _wrapped([])})
-            if "AnimeBySlug" in query:
-                return _response(
-                    {
-                        "animeBySlug": {
-                            "upstreamCid": 35679,
-                            "name": "Tenkousaki no Seiso Karen na Bishoujo",
-                            "slug": "tenkousaki-no-seiso-karen-na-bishoujo",
-                        }
-                    }
-                )
-            if "AnimeCatalogDetail" in query:
-                return _response(
-                    {
-                        "animeCatalogDetail": {
-                            "seasons": [
-                                {
-                                    "upstreamTid": 7317,
-                                    "name": "Temporada 01 | Legendado",
-                                }
-                            ]
-                        }
-                    }
-                )
-            raise AssertionError(query)
-
-        mock_req.side_effect = side_effect
+        mock_req.side_effect = _router(
+            [],
+            {35679: [{"upstreamTid": 7317, "name": "Temporada 01 | Legendado"}]},
+            anime_by_slug={
+                "upstreamCid": 35679,
+                "name": "Tenkousaki no Seiso Karen na Bishoujo",
+                "slug": "tenkousaki-no-seiso-karen-na-bishoujo",
+            },
+        )
 
         results = self.scraper.search_anime("Tenkousaki no Seiso Karen na Bishoujo")
 
@@ -147,197 +130,115 @@ class TestOtakulogiaScraper:
         }
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_long_search_skips_legacy_api_length_limit(self, mock_req):
+    def test_search_anime_prefers_catalog_search_over_slug_lookup(self, mock_req):
         operations = []
 
         def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            operations.append(query)
-            if "AnimeBySlug" in query:
-                return _response(
-                    {
-                        "animeBySlug": {
-                            "upstreamCid": 35679,
-                            "name": "Tenkousaki no Seiso Karen na Bishoujo ga",
-                            "slug": "tenkousaki-no-seiso-karen-na-bishoujo-ga",
-                        }
-                    }
-                )
-            if "AnimeCatalogDetail" in query:
-                return _response({"animeCatalogDetail": {"seasons": []}})
-            raise AssertionError(query)
+            operations.append(kwargs["json"]["query"])
+            return _router(SEARCH_ITEMS, {})(method, url, **kwargs)
 
         mock_req.side_effect = side_effect
-        long_title = (
-            "Tenkousaki no Seiso Karen na Bishoujo ga, Mukashi Danshi to Omotte "
-            "Issho ni Asonda Osananajimi datta Ken"
-        )
 
-        results = self.scraper.search_anime(long_title)
+        self.scraper.search_anime("naruto")
 
-        assert len(results) == 1
-        assert all("SearchVideo" not in operation for operation in operations)
-        assert results[0].params == {
-            "cid": "35679",
-            "slug": "tenkousaki-no-seiso-karen-na-bishoujo-ga",
-        }
+        assert "SearchAnimes" in operations[0]
+        assert all("AnimeBySlug" not in operation for operation in operations)
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_episodes_uses_slug_catalog_api(self, mock_req):
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "AnimeCatalogDetail" in query:
-                return _response(
-                    {
-                        "animeCatalogDetail": {
-                            "episodes": [
-                                {"upstreamId": 219243, "title": "T01 EP. 02 - Ep 2"},
-                                {"upstreamId": 219121, "title": "T01 EP. 01 - Ep 1"},
-                            ]
-                        }
-                    }
-                )
-            raise AssertionError(query)
+    def test_search_anime_empty_returns_empty_list(self, mock_req):
+        mock_req.side_effect = _router([], {}, anime_by_slug=None)
 
-        mock_req.side_effect = side_effect
-
-        result = self.scraper.search_episodes(
-            "Tenkousaki",
-            "https://otakulogia.com/anime/tenkousaki-no-seiso",
-            {"cid": "35679", "slug": "tenkousaki-no-seiso", "tid": 7317, "season": 1},
-        )
-
-        assert len(result) == 1
-        assert result[0].titles == ["Episódio 1", "Episódio 2"]
-        assert result[0].urls == [
-            "https://otakulogia.com/watch/219121",
-            "https://otakulogia.com/watch/219243",
-        ]
-        assert result[0].season == 1
+        assert self.scraper.search_anime("nothing") == []
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_anime_expands_seasons(self, mock_req):
-        seasons = {
-            "has_temporada": True,
-            "temporadas": [
-                {"tid": 100, "name": "Temporada 01 | Dublado"},
-                {"tid": 200, "name": "Temporada 03 | Legendado"},
-            ],
-        }
+    def test_search_deadline_propagates_to_parallel_season_requests(self, mock_req):
+        mock_req.side_effect = _router(SEARCH_ITEMS, {})
+        observed_deadlines = []
 
+        def fetch_catalog(cid, slug, title):
+            observed_deadlines.append(current_search_deadline())
+            return [AnimeMetadata(title=title, url=f"https://x/{cid}", source="otakulogia")]
+
+        with patch(
+            "scrapers.plugins.otakulogia._metadata_from_catalog",
+            side_effect=fetch_catalog,
+        ):
+            with use_search_deadline(123.0):
+                results = self.scraper.search_anime("naruto")
+
+        assert len(results) == 2
+        assert observed_deadlines == [123.0, 123.0]
+
+    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
+    def test_search_anime_isolates_failing_catalog(self, mock_req):
         def side_effect(method, url, **kwargs):
             query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response(
-                    {"SearchVideo": _wrapped([{"cid": "33205", "category_name": "Jujutsu Kaisen"}])}
-                )
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": seasons})
+            variables = kwargs["json"]["variables"]
+            if "SearchAnimes" in query:
+                return _response({"searchAnimes": {"total": 2, "items": SEARCH_ITEMS}})
+            if "AnimeCatalogDetail" in query:
+                if variables["upstreamCid"] == 1216:
+                    raise RuntimeError("unexpected API shape for cid 1216")
+                return _response({"animeCatalogDetail": {"seasons": SEASONS}})
             raise AssertionError(query)
 
         mock_req.side_effect = side_effect
 
-        results = self.scraper.search_anime("jujutsu")
+        results = self.scraper.search_anime("naruto")
 
         by_title = {r.title: r for r in results}
-        assert set(by_title) == {
-            "Jujutsu Kaisen Temporada 1 Dublado",
-            "Jujutsu Kaisen Temporada 3 Legendado",
-        }
-        assert by_title["Jujutsu Kaisen Temporada 3 Legendado"].params == {
-            "cid": "33205",
-            "tid": 200,
-            "season": 3,
-        }
-        assert by_title["Jujutsu Kaisen Temporada 1 Dublado"].params == {
-            "cid": "33205",
-            "tid": 100,
-            "season": 1,
+        assert "Naruto SD Temporada 3 Legendado" in by_title
+        # The failing catalog degrades to a flat entry instead of aborting.
+        assert by_title["Naruto: Blood Prison"].params == {
+            "cid": "1216",
+            "slug": "naruto-blood-prison",
         }
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_anime_uses_catalog_title_for_first_subbed_season(self, mock_req):
-        seasons = {
-            "has_temporada": True,
-            "temporadas": [
-                {"tid": 900, "name": "Temporada 01 | Legendado"},
-            ],
-        }
-
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response(
-                    {
-                        "SearchVideo": _wrapped(
-                            [{"cid": "555", "category_name": "Otome Kaijuu Caramelise"}]
-                        )
-                    }
-                )
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": seasons})
-            raise AssertionError(query)
-
-        mock_req.side_effect = side_effect
+        mock_req.side_effect = _router(
+            [{"upstreamCid": 555, "name": "Otome Kaijuu Caramelise", "slug": "otome"}],
+            {555: [{"upstreamTid": 900, "name": "Temporada 01 | Legendado"}]},
+        )
 
         results = self.scraper.search_anime("otome")
 
         assert len(results) == 1
         assert results[0].title == "Otome Kaijuu Caramelise"
-        assert results[0].params == {"cid": "555", "tid": 900, "season": 1}
+        assert results[0].params == {
+            "cid": "555",
+            "slug": "otome",
+            "tid": 900,
+            "season": 1,
+        }
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_anime_movie_entry(self, mock_req):
-        seasons = {
-            "has_temporada": True,
-            "temporadas": [
-                {"tid": 300, "name": "Jujutsu Kaisen 0 Movie | Dublado"},
-            ],
-        }
-
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response(
-                    {"SearchVideo": _wrapped([{"cid": "33205", "category_name": "Jujutsu Kaisen"}])}
-                )
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": seasons})
-            raise AssertionError(query)
-
-        mock_req.side_effect = side_effect
+        mock_req.side_effect = _router(
+            [{"upstreamCid": 33205, "name": "Jujutsu Kaisen", "slug": "jujutsu"}],
+            {33205: [{"upstreamTid": 300, "name": "Jujutsu Kaisen 0 Movie"}]},
+        )
 
         results = self.scraper.search_anime("jujutsu")
 
         assert len(results) == 1
-        assert results[0].title == "Jujutsu Kaisen 0 Movie | Dublado"
-        assert results[0].params == {"cid": "33205", "tid": 300}
+        assert results[0].title == "Jujutsu Kaisen 0 Movie"
+        assert results[0].params == {"cid": "33205", "slug": "jujutsu", "tid": 300}
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_anime_part_seasons_anchor_on_category(self, mock_req):
-        # Part-based catalogs name their temporadas "T01: Parte III" with no anime
-        # name of their own. The entry must anchor on the category and map the part
+    def test_search_anime_part_seasons_anchor_on_catalog_title(self, mock_req):
+        # Part-based catalogs name their seasons "T01: Parte III" with no anime
+        # name of their own. The entry must anchor on the catalog and map the part
         # number (roman or arabic) to a season so it merges with other sources.
-        seasons = {
-            "has_temporada": True,
-            "temporadas": [
-                {"tid": 201, "name": "T01: Parte I | Legendado"},
-                {"tid": 202, "name": "T01: Parte II | Dublado"},
-                {"tid": 7312, "name": "T01: Parte III | Legendado"},
-            ],
-        }
-
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response(
-                    {"SearchVideo": _wrapped([{"cid": "34091", "category_name": "Kimi no Koto"}])}
-                )
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": seasons})
-            raise AssertionError(query)
-
-        mock_req.side_effect = side_effect
+        seasons = [
+            {"upstreamTid": 201, "name": "T01: Parte I | Legendado"},
+            {"upstreamTid": 202, "name": "T01: Parte II | Dublado"},
+            {"upstreamTid": 7312, "name": "T01: Parte III | Legendado"},
+        ]
+        mock_req.side_effect = _router(
+            [{"upstreamCid": 34091, "name": "Kimi no Koto", "slug": "kimi"}],
+            {34091: seasons},
+        )
 
         results = self.scraper.search_anime("kimi")
 
@@ -349,52 +250,24 @@ class TestOtakulogiaScraper:
         }
         assert by_title["Kimi no Koto Temporada 3 Legendado"].params == {
             "cid": "34091",
+            "slug": "kimi",
             "tid": 7312,
             "season": 3,
         }
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_anime_isolates_failing_temporada(self, mock_req):
-        seasons = {
-            "has_temporada": True,
-            "temporadas": [
-                {"tid": 100, "name": "Temporada 01 | Dublado"},
+    def test_search_anime_ignores_catalogs_without_cid(self, mock_req):
+        mock_req.side_effect = _router(
+            [
+                {"upstreamCid": 0, "name": "Invalid", "slug": "invalid"},
+                {"upstreamCid": 42, "name": "Valid", "slug": "valid"},
             ],
-        }
+            {},
+        )
 
-        def side_effect(method, url, **kwargs):
-            query = kwargs["json"]["query"]
-            if "SearchVideo" in query:
-                return _response(
-                    {
-                        "SearchVideo": _wrapped(
-                            [
-                                {"cid": "1", "category_name": "Good Anime"},
-                                {"cid": "2", "category_name": "Bad Anime"},
-                            ]
-                        )
-                    }
-                )
-            if "CheckTemporada" in query:
-                cid = kwargs["json"]["variables"]["catId"]
-                if cid == "2":
-                    raise RuntimeError("unexpected API shape for cid 2")
-                return _response({"CheckTemporada": seasons})
-            raise AssertionError(query)
+        results = self.scraper.search_anime("x")
 
-        mock_req.side_effect = side_effect
-
-        results = self.scraper.search_anime("anime")
-
-        by_title = {r.title: r for r in results}
-        # Good catalog expands into its season entry; the failing catalog
-        # degrades to a flat single entry instead of aborting the whole search.
-        assert by_title["Good Anime Temporada 1 Dublado"].params == {
-            "cid": "1",
-            "tid": 100,
-            "season": 1,
-        }
-        assert by_title["Bad Anime"].params == {"cid": "2"}
+        assert [r.title for r in results] == ["Valid"]
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_episodes_uses_tid_param(self, mock_req):
@@ -402,95 +275,102 @@ class TestOtakulogiaScraper:
 
         def side_effect(method, url, **kwargs):
             query = kwargs["json"]["query"]
-            if "CheckTemporada" in query:
-                raise AssertionError("CheckTemporada should not be called when tid is provided")
-            if "VideoByCatId" in query:
-                variables = kwargs["json"]["variables"]
-                captured_tids.append(variables["input"].get("tid"))
-                if variables["input"]["page"] == 1:
-                    return _response({"VideoByCatId": _wrapped(FLAT_EPISODES)})
-                return _response({"VideoByCatId": _wrapped([])})
+            variables = kwargs["json"]["variables"]
+            if "AnimeCatalogDetail" in query:
+                captured_tids.append(variables.get("upstreamTid"))
+                return _response({"animeCatalogDetail": {"episodes": FLAT_EPISODES}})
             raise AssertionError(query)
 
         mock_req.side_effect = side_effect
 
         result = self.scraper.search_episodes(
             "Jujutsu",
-            "https://otakulogia.com/anime/33205",
-            {"cid": "33205", "tid": 200, "season": 3},
+            "https://otakulogia.com/anime/jujutsu",
+            {"cid": "33205", "slug": "jujutsu", "tid": 200, "season": 3},
         )
 
         assert result[0].season == 3
-        assert captured_tids[0] == 200
+        assert captured_tids == [200]
+        # The API rejects a string-typed season id.
+        assert isinstance(captured_tids[0], int)
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_anime_empty_returns_empty_list(self, mock_req):
-        mock_req.side_effect = _router(
-            {
-                "SearchVideo": {"SearchVideo": _wrapped([])},
-                "AnimeBySlug": {"animeBySlug": None},
-            }
-        )
-
-        assert self.scraper.search_anime("nothing") == []
-
-    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_episodes_flat_catalog(self, mock_req):
-        # First VideoByCatId page returns episodes, the second is empty (end).
-        pages = [_wrapped(FLAT_EPISODES), _wrapped([])]
-        calls = {"n": 0}
+    def test_search_episodes_selects_requested_season(self, mock_req):
+        captured_tids = []
 
         def side_effect(method, url, **kwargs):
             query = kwargs["json"]["query"]
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": {"has_temporada": False}})
-            if "VideoByCatId" in query:
-                data = pages[min(calls["n"], len(pages) - 1)]
-                calls["n"] += 1
-                return _response({"VideoByCatId": data})
+            variables = kwargs["json"]["variables"]
+            if "AnimeCatalogDetail" in query and "episodes" not in query:
+                return _response({"animeCatalogDetail": {"seasons": SEASONS}})
+            if "AnimeCatalogDetail" in query:
+                captured_tids.append(variables.get("upstreamTid"))
+                return _response({"animeCatalogDetail": {"episodes": FLAT_EPISODES}})
             raise AssertionError(query)
 
         mock_req.side_effect = side_effect
 
         result = self.scraper.search_episodes(
-            "Naruto SD", "https://otakulogia.com/anime/8160", {"cid": "8160"}
+            "Jujutsu", "https://otakulogia.com/anime/jujutsu", {"cid": "33205", "season": 3}
+        )
+
+        assert result[0].season == 3
+        assert captured_tids == [7035]
+
+    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
+    def test_search_episodes_flat_catalog(self, mock_req):
+        captured_variables = []
+
+        def side_effect(method, url, **kwargs):
+            query = kwargs["json"]["query"]
+            variables = kwargs["json"]["variables"]
+            if "AnimeCatalogDetail" in query and "episodes" not in query:
+                return _response({"animeCatalogDetail": {"seasons": []}})
+            if "AnimeCatalogDetail" in query:
+                captured_variables.append(variables)
+                return _response({"animeCatalogDetail": {"episodes": FLAT_EPISODES}})
+            raise AssertionError(query)
+
+        mock_req.side_effect = side_effect
+
+        result = self.scraper.search_episodes(
+            "Naruto SD", "https://otakulogia.com/anime/naruto-sd", {"cid": "8160"}
         )
 
         assert len(result) == 1
         batch = result[0]
         assert batch.season == 1
         assert batch.source == "otakulogia"
-        # Sorted ascending by episode number parsed from ``video_ep``.
+        # Sorted ascending by episode number parsed from ``title``.
         assert batch.titles == ["Episódio 1", "Episódio 2"]
         assert batch.urls == [
             "https://otakulogia.com/watch/1",
             "https://otakulogia.com/watch/3",
         ]
+        assert captured_variables == [{"upstreamCid": 8160}]
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_episodes_rebases_continuous_numbering(self, mock_req):
         # Otakulogia keeps a running count across parts: season 3 starts at EP 25.
         # The scraper should rebase it so the batch begins at episode 1.
         part_three = [
-            {"id": "25", "video_ep": "EP 25 | LEG"},
-            {"id": "26", "video_ep": "EP 26 | LEG"},
-            {"id": "27", "video_ep": "EP 27 | LEG"},
+            {"upstreamId": 25, "title": "EP 25 | LEG"},
+            {"upstreamId": 26, "title": "EP 26 | LEG"},
+            {"upstreamId": 27, "title": "EP 27 | LEG"},
         ]
 
         def side_effect(method, url, **kwargs):
             query = kwargs["json"]["query"]
-            if "VideoByCatId" in query:
-                if kwargs["json"]["variables"]["input"]["page"] == 1:
-                    return _response({"VideoByCatId": _wrapped(part_three)})
-                return _response({"VideoByCatId": _wrapped([])})
+            if "AnimeCatalogDetail" in query and "episodes" in query:
+                return _response({"animeCatalogDetail": {"episodes": part_three}})
             raise AssertionError(query)
 
         mock_req.side_effect = side_effect
 
         result = self.scraper.search_episodes(
             "Kimi no Koto",
-            "https://otakulogia.com/anime/33205",
-            {"cid": "33205", "tid": 7035, "season": 3},
+            "https://otakulogia.com/anime/kimi",
+            {"cid": "33205", "slug": "kimi", "tid": 7035, "season": 3},
         )
 
         batch = result[0]
@@ -503,37 +383,20 @@ class TestOtakulogiaScraper:
         ]
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
-    def test_search_episodes_selects_requested_season(self, mock_req):
-        captured_tids = []
-
-        def side_effect(method, url, **kwargs):
-            variables = kwargs["json"]["variables"]
-            query = kwargs["json"]["query"]
-            if "CheckTemporada" in query:
-                return _response({"CheckTemporada": TEMPORADAS})
-            if "VideoByCatId" in query:
-                captured_tids.append(variables["input"].get("tid"))
-                if variables["input"]["page"] == 1:
-                    return _response({"VideoByCatId": _wrapped(FLAT_EPISODES)})
-                return _response({"VideoByCatId": _wrapped([])})
-            raise AssertionError(query)
-
-        mock_req.side_effect = side_effect
-
-        result = self.scraper.search_episodes(
-            "Jujutsu", "https://otakulogia.com/anime/33205", {"cid": "33205", "season": 3}
-        )
-
-        assert result[0].season == 3
-        # Season 3 maps to tid 7035, sent as an int (the API rejects strings).
-        assert captured_tids[0] == 7035
-        assert isinstance(captured_tids[0], int)
-
-    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_episodes_missing_cid_returns_empty(self, mock_req):
         result = self.scraper.search_episodes("x", "https://otakulogia.com/", None)
         assert result == []
         mock_req.assert_not_called()
+
+    @patch("scrapers.plugins.otakulogia.http_request_with_retry")
+    def test_search_episodes_detail_failure_returns_empty(self, mock_req):
+        mock_req.side_effect = httpx.ConnectError("boom")
+
+        result = self.scraper.search_episodes(
+            "x", "https://otakulogia.com/anime/x", {"cid": "1", "tid": 2, "season": 1}
+        )
+
+        assert result == []
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_player_src_prefers_fhd(self, mock_req):
@@ -543,7 +406,7 @@ class TestOtakulogiaScraper:
             "video_url": "https://cdn.example/hd.mp4",
             "video_url_sd": "",
         }
-        mock_req.side_effect = _router({"SingleVideo": {"SingleVideo": _wrapped([record])}})
+        mock_req.return_value = _response({"SingleVideo": _wrapped([record])})
         container: list = []
 
         self.scraper.search_player_src("https://otakulogia.com/watch/1", container, _event())
@@ -553,7 +416,7 @@ class TestOtakulogiaScraper:
 
     @patch("scrapers.plugins.otakulogia.http_request_with_retry")
     def test_search_player_src_no_source_raises(self, mock_req):
-        mock_req.side_effect = _router({"SingleVideo": {"SingleVideo": _wrapped([])}})
+        mock_req.return_value = _response({"SingleVideo": _wrapped([])})
 
         with pytest.raises(Exception):
             self.scraper.search_player_src("https://otakulogia.com/watch/1", [], _event())
