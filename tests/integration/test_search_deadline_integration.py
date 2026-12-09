@@ -55,7 +55,6 @@ def test_search_repository_uses_deadline_aware_http_and_selenium(monkeypatch):
         SimpleNamespace(
             performance=SimpleNamespace(http_timeout=1),
             plugins=SimpleNamespace(priority_order=["selenium-source", "http-source"]),
-            search=SimpleNamespace(progressive_search_min_words=1),
             cache=SimpleNamespace(search_cache_ttl_seconds=60),
         ),
     )

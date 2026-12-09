@@ -25,6 +25,11 @@ __all__ = ["SearchRepository"]
 
 logger = get_logger(__name__)
 
+# Progressive search may reduce a query down to a single word: sources such as
+# AnimesDigital only resolve short titles ("Dandadan") and the incremental flow
+# starts from one word by design.
+_PROGRESSIVE_SEARCH_MIN_WORDS = 1
+
 
 @dataclass(frozen=True)
 class _SourceSearchOutcome:
@@ -539,7 +544,7 @@ class SearchRepository:
                 "used_query": query,
                 "used_words": len(query.split()),
                 "total_words": len(query.split()),
-                "min_words": settings.search.progressive_search_min_words,
+                "min_words": _PROGRESSIVE_SEARCH_MIN_WORDS,
                 "source": "cache",
                 "cache_hit": True,
                 "cache_age_seconds": 0,
@@ -554,7 +559,7 @@ class SearchRepository:
             return result
 
         words = query.split()
-        min_words = settings.search.progressive_search_min_words
+        min_words = _PROGRESSIVE_SEARCH_MIN_WORDS
         scraper_start = time.time()
         timed_out_sources: list[str] = []
         last_used_query = query
@@ -620,7 +625,7 @@ class SearchRepository:
             return result
 
         words = query.split()
-        min_words = settings.search.progressive_search_min_words
+        min_words = _PROGRESSIVE_SEARCH_MIN_WORDS
         word_limit = max(min_words, min(word_limit, len(words)))
         limited_query = " ".join(words[:word_limit])
 
