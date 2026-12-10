@@ -98,7 +98,12 @@ def _episodes_for_anime(
         )
         if episodes:
             return episodes
-    return service.get_downloaded_episodes(anime_title)
+    try:
+        return service.get_downloaded_episodes(anime_title)
+    except FileNotFoundError:
+        # Auto-cleanup after a successful sync can remove the last episode and
+        # its directory. That means an empty library, not an unknown anime.
+        return []
 
 
 def _select_episode_action(selected_title: str, selected_ep_num: int) -> str | None:
@@ -155,21 +160,24 @@ def _show_post_playback_menu(
     episodes: list[tuple[int, Path]],
     final_episode: int,
 ) -> str | None:
-    """Show post-playback action menu."""
-    current_idx = next(
-        (i for i, (ep_num, _) in enumerate(episodes) if ep_num == final_episode), None
-    )
+    """Show post-playback action menu.
+
+    ``episodes`` must already reflect what is still on disk: the watched file
+    may have been removed automatically after a successful AniList sync.
+    """
+    numbers = [ep_num for ep_num, _ in episodes]
+    current_idx = numbers.index(final_episode) if final_episode in numbers else None
+    current_exists = current_idx is not None
     has_next = current_idx is not None and current_idx < len(episodes) - 1
     has_prev = current_idx is not None and current_idx > 0
-    opts = build_nav_options(
-        has_next,
-        has_prev,
-        [
-            "📚 Voltar à biblioteca do anime",
-            "🗑️  Apagar episódio atual",
-            "📂 Voltar à biblioteca local",
-        ],
-    )
+    extra = ["📚 Voltar à biblioteca do anime"]
+    if current_exists:
+        extra.append("🗑️  Apagar episódio atual")
+    extra.append("📂 Voltar à biblioteca local")
+    opts = build_nav_options(has_next, has_prev, extra)
+    if not current_exists:
+        # The played file is gone, so replay would only fail.
+        opts = [option for option in opts if not is_replay(option)]
     return menu_navigate(opts, msg="O que quer fazer agora?", enable_search=False)
 
 
@@ -302,6 +310,15 @@ def _run_episode_loop(
         )
         if confirmed:
             continue_from = max(continue_from or 0, final_episode)
+
+        # A successful AniList sync may have removed the local file (and its
+        # directory) automatically. Refresh before offering post-playback
+        # actions so stale files are never shown as deletable or replayable.
+        try:
+            episodes = _episodes_for_anime(service, anime_title, anilist_id)
+        except (FileNotFoundError, ValueError):
+            logger.info(f"❌ Anime não encontrado: {anime_title}")
+            return True
 
         post_playback_action = _show_post_playback_menu(episodes, final_episode)
         current_idx = next(
