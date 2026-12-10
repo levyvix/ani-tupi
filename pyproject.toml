@@ -173,7 +173,8 @@ type = "github"
 venvPath = "."
 venv = ".venv"
 # Vendored agent skills are reference material, not application code.
-exclude = [".agents", ".claude", ".cursor"]
+# The local virtualenv is third-party code; analyzing it makes pyright crawl.
+exclude = [".agents", ".claude", ".cursor", ".venv"]
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
 reportOptionalMemberAccess = false
