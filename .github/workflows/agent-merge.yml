@@ -1,11 +1,13 @@
 name: agent-merge
 
 on:
-  check_suite:
-    types: [completed]
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [labeled]
 
 concurrency:
-  group: agent-merge-${{ github.event.check_suite.head_sha }}
+  group: agent-merge-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions:
@@ -15,7 +17,21 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     steps:
+      - name: Filtro de gatilho
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ] && [ "$LABEL" != "bot:approved" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Gerar token do App reviewer
+        if: steps.gate.outputs.skip != 'true'
         id: app
         uses: actions/create-github-app-token@v1
         with:
@@ -23,17 +39,17 @@ jobs:
           private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
 
       - name: Avaliar CI + review e mergear
+        if: steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          SHA: ${{ github.event.check_suite.head_sha }}
-          CONCLUSION: ${{ github.event.check_suite.conclusion }}
         run: |
           set -euo pipefail
           REPO="${{ github.repository }}"
           API="repos/$REPO"
+          PR="${{ github.event.pull_request.number }}"
 
-          PR=$(gh api "$API/commits/$SHA/pulls" --jq '[.[] | select(.state=="open")][0].number // empty')
-          [ -z "$PR" ] && { echo "sem PR aberto para $SHA"; exit 0; }
+          STATE=$(gh pr view "$PR" --json state --jq .state)
+          [ "$STATE" = "OPEN" ] || { echo "PR está $STATE"; exit 0; }
 
           HEAD=$(gh pr view "$PR" --json headRefName --jq .headRefName)
           case "$HEAD" in bot/issue-*) ;; *) echo "PR não é do bot"; exit 0 ;; esac
@@ -42,18 +58,16 @@ jobs:
           echo "PR #$PR head=$HEAD labels=$LABELS"
           echo "$LABELS" | grep -q 'bot:approved' || { echo "sem bot:approved"; exit 0; }
 
-          if [ "$CONCLUSION" = "failure" ]; then
-            gh pr comment "$PR" --body "🤖 CI falhou (check suite ${{ github.event.check_suite.id }}). Não vou mergear."
-            gh pr edit "$PR" --add-label bot:blocked || true
-            exit 0
-          fi
-
+          SHA=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
           PENDING=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.status != "completed")] | length')
+            --jq '[.check_runs[] | select(.name != "review") | select(.status != "completed")] | length')
           FAILED=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")] | length')
-          echo "pendencias=$PENDING falhas=$FAILED"
-          if [ "$PENDING" -gt 0 ]; then echo "ainda há checks rodando; aguardo o próximo check_suite"; exit 0; fi
+            --jq '[.check_runs[] | select(.name != "review") | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")] | length')
+          TOTAL=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name != "review")] | length')
+          echo "checks=$TOTAL pendencias=$PENDING falhas=$FAILED"
+          [ "$TOTAL" -gt 0 ] || { echo "sem checks; aguardo"; exit 0; }
+          if [ "$PENDING" -gt 0 ]; then echo "checks pendentes; aguardo o próximo evento"; exit 0; fi
           if [ "$FAILED" -gt 0 ]; then
             gh pr comment "$PR" --body "🤖 Há checks falhando. Não vou mergear."
             gh pr edit "$PR" --add-label bot:blocked || true
@@ -62,7 +76,7 @@ jobs:
 
           LAST=$(gh api "$API/pulls/$PR/reviews" \
             --jq '[.[] | select(.user.login == "levy-reviewer-bot[bot]")] | last | .state')
-          if [ "$LAST" != "APPROVED" ]; then echo "último review do reviewer: $LAST"; exit 0; fi
+          [ "$LAST" = "APPROVED" ] || { echo "último review: $LAST"; exit 0; }
 
           gh pr merge "$PR" --squash --delete-branch
           gh pr edit "$PR" --add-label bot:merged || true
