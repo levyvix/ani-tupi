@@ -356,6 +356,7 @@ Isso não baixa o episódio nem altera o progresso. Ajuste
 - Baixe episódios e organize por anime
 - Suporta range de download (`5`, `1-12`, `5-`, `-12`)
 - Paralelismo configurável para acelerar downloads
+- Se uma URL falhar após as tentativas, tenta automaticamente o próximo candidato de fonte
 
 Configure o diretório, paralelismo e formato em `ani-tupi config` → `AnimeDownloadSettings`.
 

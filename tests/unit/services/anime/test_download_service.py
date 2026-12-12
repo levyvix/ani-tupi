@@ -530,6 +530,34 @@ class TestDownloadEpisodes:
         assert result.corrupted == []
         assert (svc.download_dir / "My Anime" / "1.mkv").exists()
 
+    def test_candidate_source_used_after_prefetched_url_fails(self, tmp_path, monkeypatch):
+        svc = _make_service(tmp_path, monkeypatch)
+
+        def getter(ep: int):
+            return ("http://cdn.example.com/broken.mkv", "source-a")
+
+        def candidates(_ep: int):
+            return [("http://cdn.example.com/working.mkv", "source-b")]
+
+        def fake_dl(url: str, file_path: Path) -> bool:
+            if url.endswith("broken.mkv"):
+                return False
+            _make_valid_video(file_path)
+            return True
+
+        with patch.object(svc, "_download_file", side_effect=fake_dl):
+            result = svc.download_episodes(
+                "Fallback Anime",
+                "1",
+                1,
+                getter,
+                get_episode_url_candidates=candidates,
+            )
+
+        assert result.successful == 1
+        history = svc._load_database().anime["Fallback Anime"]
+        assert history.episodes[1].source == "source-b"
+
     def test_history_updated_after_download(self, tmp_path, monkeypatch):
         svc = _make_service(tmp_path, monkeypatch)
 
@@ -750,3 +778,61 @@ class TestDownloadParallel:
 
         assert successful == 0
         assert 1 in failed
+
+    def test_failed_candidate_advances_to_next_source(self, tmp_path, monkeypatch):
+        """After exhausting retries on one URL, the next candidate is used."""
+        svc = _make_service(tmp_path, monkeypatch)
+        anime_dir = tmp_path / "anime"
+        anime_dir.mkdir()
+
+        first = "http://example.com/first.mkv"
+        second = "http://example.com/second.mkv"
+        tried: list[str] = []
+
+        def fake_dl(url: str, file_path: Path) -> bool:
+            tried.append(url)
+            if url == first:
+                return False
+            _make_valid_video(file_path)
+            return True
+
+        def candidates(_ep: int):
+            return [(second, "source-b")]
+
+        with patch.object(svc, "_download_file", side_effect=fake_dl):
+            successful, failed, corrupted = svc._download_parallel(
+                "TestAnime",
+                anime_dir,
+                [1],
+                {1: (first, "source-a")},
+                get_episode_url_candidates=candidates,
+            )
+
+        assert successful == 1
+        assert failed == []
+        assert tried == [first, first, first, second]
+
+    def test_missing_prefetched_url_starts_with_candidate(self, tmp_path, monkeypatch):
+        """A failed prefetch goes straight to candidate discovery."""
+        svc = _make_service(tmp_path, monkeypatch)
+        anime_dir = tmp_path / "anime"
+        anime_dir.mkdir()
+
+        def fake_dl(_url: str, file_path: Path) -> bool:
+            _make_valid_video(file_path)
+            return True
+
+        def candidates(_ep: int):
+            return [("http://example.com/recovered.mkv", "source-b")]
+
+        with patch.object(svc, "_download_file", side_effect=fake_dl):
+            successful, failed, corrupted = svc._download_parallel(
+                "TestAnime",
+                anime_dir,
+                [1],
+                {1: None},
+                get_episode_url_candidates=candidates,
+            )
+
+        assert successful == 1
+        assert failed == []

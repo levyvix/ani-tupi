@@ -135,6 +135,12 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
             return (result.player_url, result.source or "unknown")
         return None
 
+    def get_episode_candidates_for_download(episode_num: int):
+        """Get alternative URL/source candidates for a failed download."""
+        from services.anime.playback_service import get_episode_player_candidates
+
+        return get_episode_player_candidates(ctx.anime_title, episode_num)
+
     # Download episodes
     logger.info(f"⏳ Baixando {len(episodes)} episódio(s)...")
     try:
@@ -144,6 +150,7 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
                 range_input=range_input,
                 total_episodes=ctx.num_episodes,
                 get_episode_url=get_episode_url_for_download,
+                get_episode_url_candidates=get_episode_candidates_for_download,
             )
 
         # Show result

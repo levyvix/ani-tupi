@@ -53,6 +53,7 @@ __all__ = [
     "EpisodePlaybackResult",
     "build_episode_sources",
     "get_episode_url_and_source",
+    "get_episode_player_candidates",
     "navigate_episodes",
     "prepare_playback_from_history",
     "prepare_playback_from_search",
@@ -925,6 +926,43 @@ def get_episode_url_and_source(
             success=False,
             error_message=f"Erro ao buscar video: {str(e)}",
         )
+
+
+def get_episode_player_candidates(anime_title: str, episode: int) -> list[tuple[str, str]]:
+    """Return playable URL candidates for an episode across available sources.
+
+    Used when a download fails after exhausting retries on one URL. It never
+    reads the video URL cache, because a cached dead URL would otherwise mask
+    the remaining sources.
+    """
+    candidates: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    try:
+        page_sources = rep.get_all_episode_sources(anime_title, episode)
+    except Exception as exc:
+        logger.debug("Could not list sources for %s ep %s: %s", anime_title, episode, exc)
+        return candidates
+
+    for page_url, source in page_sources:
+        try:
+            player_urls = rep.search_player_from_page(page_url, source)
+        except Exception as exc:
+            logger.debug(
+                "Could not extract player candidates from %s for %s ep %s: %s",
+                source,
+                anime_title,
+                episode,
+                exc,
+            )
+            continue
+
+        for player_url in player_urls or ():
+            if player_url and player_url not in seen:
+                seen.add(player_url)
+                candidates.append((player_url, source))
+
+    return candidates
 
 
 # =============================================================================
