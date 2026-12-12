@@ -171,11 +171,19 @@ def _show_post_playback_menu(
     current_exists = current_idx is not None
     has_next = current_idx is not None and current_idx < len(episodes) - 1
     has_prev = current_idx is not None and current_idx > 0
-    extra = ["📚 Voltar à biblioteca do anime"]
+    menu_back = "📚 Voltar à biblioteca do anime"
+    # When there is no next episode, the library return becomes the primary
+    # action; with a next episode it stays in extras below the navigation.
+    extra = [menu_back] if has_next else []
     if current_exists:
         extra.append("🗑️  Apagar episódio atual")
     extra.append("📂 Voltar à biblioteca local")
-    opts = build_nav_options(has_next, has_prev, extra)
+    opts = build_nav_options(
+        has_next,
+        has_prev,
+        extra,
+        back_label=menu_back,
+    )
     if not current_exists:
         # The played file is gone, so replay would only fail.
         opts = [option for option in opts if not is_replay(option)]

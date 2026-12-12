@@ -904,13 +904,8 @@ def _run_playback_loop(
                 episode = current_episode_idx + 1
                 save_history(selected_anime, episode_idx, anilist_id, source)
 
-                sync_anilist_progress(
-                    anilist_id,
-                    episode,
-                    num_episodes,
-                    total_episodes=total_episodes,
-                )
-
+                # Delete as soon as the user confirms watching, before the
+                # AniList sync, so cleanup never depends on network success.
                 if is_local:
                     _delete_local_episode_after_watch(
                         local_service,
@@ -918,6 +913,13 @@ def _run_playback_loop(
                         episode,
                         anilist_id,
                     )
+
+                sync_anilist_progress(
+                    anilist_id,
+                    episode,
+                    num_episodes,
+                    total_episodes=total_episodes,
+                )
 
                 if not is_local and not getattr(args, "debug", False):
                     _record_playback_source(

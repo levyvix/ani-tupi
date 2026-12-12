@@ -156,6 +156,23 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
         logger.info(f"❌ Erro ao baixar: {e}")
 
 
+def _delete_watched_local_episode(
+    anime_title: str, episode_number: int, anilist_id: int | None
+) -> bool:
+    """Delete a local episode file after the user confirms watching it."""
+    from services.anime.local_anime_service import LocalAnimeService
+
+    try:
+        service = LocalAnimeService()
+        deleted = service.delete_episode(anime_title, episode_number, anilist_id=anilist_id)
+        if deleted:
+            logger.info(f"🗑️  Arquivo local deletado (episódio {episode_number})")
+        return deleted
+    except Exception as e:
+        logger.info(f"⚠️  Erro ao deletar arquivo: {e}")
+        return False
+
+
 def handle_post_playback_confirmation(
     anime_title: str,
     episode_number: int,
@@ -182,7 +199,8 @@ def handle_post_playback_confirmation(
         source: Video source name
         total_episodes_anilist: Total episode count reported by AniList
         is_local: Whether episode came from local library
-        file_path: Path to local episode file (for cleanup after sync)
+        file_path: Path to local episode file (deleted after confirmation when
+            local cleanup is enabled)
 
     Returns:
         True if user confirmed watching until end, False otherwise
@@ -223,6 +241,17 @@ def handle_post_playback_confirmation(
 
         show_info("Sincronizado localmente!")
 
+        # Delete the local file as soon as the user confirms watching it,
+        # before AniList sync, so cleanup never depends on network success.
+        local_deleted = False
+        if is_local and file_path:
+            from models.config import settings
+
+            if settings.offline_sync.delete_after_watch:
+                local_deleted = _delete_watched_local_episode(
+                    anime_title, episode_number, anilist_id
+                )
+
         # AniList sync
         if anilist_id:
             success = sync_progress_to_anilist(
@@ -235,23 +264,13 @@ def handle_post_playback_confirmation(
             if success:
                 logger.info("✅ Progresso salvo no AniList!")
 
-                # Delete local file after successful sync (if configured)
-                if is_local and file_path:
+                # Fallback cleanup for users who disabled delete_after_watch
+                # but still want files removed after a successful sync.
+                if is_local and file_path and not local_deleted:
                     from models.config import settings
-                    from services.anime.local_anime_service import LocalAnimeService
 
                     if settings.offline_sync.enable_file_cleanup:
-                        try:
-                            service = LocalAnimeService()
-                            deleted = service.delete_episode(
-                                anime_title, episode_number, anilist_id=anilist_id
-                            )
-                            if deleted:
-                                logger.info(
-                                    f"🗑️  Arquivo local deletado (episódio {episode_number})"
-                                )
-                        except Exception as e:
-                            logger.info(f"⚠️  Erro ao deletar arquivo: {e}")
+                        _delete_watched_local_episode(anime_title, episode_number, anilist_id)
             else:
                 logger.info("⚠️  Não foi possível salvar no AniList")
                 logger.info("   Será sincronizado quando estiver online.")
@@ -267,22 +286,6 @@ def handle_post_playback_confirmation(
                     is_local=is_local,
                     file_path=file_path,
                 )
-        else:
-            # No AniList ID found - still handle local file deletion if configured
-            if is_local and file_path:
-                from models.config import settings
-                from services.anime.local_anime_service import LocalAnimeService
-
-                if settings.offline_sync.delete_after_watch:
-                    try:
-                        service = LocalAnimeService()
-                        deleted = service.delete_episode(
-                            anime_title, episode_number, anilist_id=anilist_id
-                        )
-                        if deleted:
-                            logger.info(f"🗑️  Arquivo local deletado (episódio {episode_number})")
-                    except Exception as e:
-                        logger.info(f"⚠️  Erro ao deletar arquivo: {e}")
 
     return confirmed
 

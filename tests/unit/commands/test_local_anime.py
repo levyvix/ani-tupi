@@ -97,6 +97,52 @@ def test_back_inside_anime_returns_to_local_library_list(monkeypatch, tmp_path):
     assert fake_player.call_count == 0
 
 
+def test_post_playback_keeps_next_episode_first(monkeypatch, tmp_path):
+    """With a next episode available, Next stays primary and options stay unique."""
+    local_anime, calls, fake_player = _patch_common(
+        monkeypatch,
+        tmp_path,
+        [
+            "Naruto (2 eps)",  # Select anime
+            "Episódio 1",  # Select first episode
+            "▶️  Assistir agora",  # Episode actions
+            "📂 Voltar à biblioteca local",  # Post playback
+            None,  # Exit local library list
+        ],
+    )
+
+    local_anime.handle_local_library_playback(args=None)
+
+    post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+    assert post_options[0] == "▶️  Próximo"
+    assert post_options.count("📚 Voltar à biblioteca do anime") == 1
+    assert post_options.index("▶️  Próximo") < post_options.index("🔁 Replay")
+    assert fake_player.call_count == 1
+
+
+def test_post_playback_prioritizes_library_return_when_no_next_episode(monkeypatch, tmp_path):
+    """Without a next episode, returning to the library is the primary action."""
+    local_anime, calls, fake_player = _patch_common(
+        monkeypatch,
+        tmp_path,
+        [
+            "Naruto (2 eps)",  # Select anime
+            "Episódio 2",  # Select last episode
+            "▶️  Assistir agora",  # Episode actions
+            "📂 Voltar à biblioteca local",  # Post playback
+            None,  # Exit local library list
+        ],
+    )
+
+    local_anime.handle_local_library_playback(args=None)
+
+    post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+    assert post_options[0] == "📚 Voltar à biblioteca do anime"
+    assert post_options.count("📚 Voltar à biblioteca do anime") == 1
+    assert post_options.index("🔁 Replay") > 0
+    assert fake_player.call_count == 1
+
+
 def test_post_playback_back_to_anime_library_returns_to_episode_list(monkeypatch, tmp_path):
     """Back to anime library after playback should land on episode list of same anime."""
     local_anime, calls, fake_player = _patch_common(
@@ -277,6 +323,7 @@ class TestDeleteEpisodeFlow:
         assert handled is True
         assert fake_player.call_count == 1
         post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
+        assert post_options[0] == "📚 Voltar à biblioteca do anime"
         assert "🗑️  Apagar episódio atual" not in post_options
         assert all(not local_anime.is_replay(option) for option in post_options)
 
