@@ -5,7 +5,11 @@ collapses whitespace while preserving the original case, accents and
 punctuation so the title stays presentable in the UI.
 """
 
+import pytest
+
 from utils.title_utils import clean_title_for_display
+
+SUFFIXES = ["Dublado", "Legendado", "Completo", "Dual Audio", "PT-BR"]
 
 
 class TestCleanTitleForDisplay:
@@ -26,3 +30,21 @@ class TestCleanTitleForDisplay:
     def test_preserves_case_and_accents(self):
         """Case and accented characters survive suffix removal untouched."""
         assert clean_title_for_display("  Ação   Dublado ") == "Ação"
+
+    def test_keeps_title_without_suffix(self):
+        """A title without an availability marker is returned unchanged."""
+        assert clean_title_for_display("Fate/Zero") == "Fate/Zero"
+
+    def test_preserves_punctuation_before_removed_suffix(self):
+        """Punctuation inside the title survives the parenthesized suffix removal."""
+        assert clean_title_for_display("Re:Zero (Dublado)") == "Re:Zero"
+
+    @pytest.mark.parametrize("suffix", SUFFIXES)
+    def test_removes_every_supported_parenthesized_suffix(self, suffix):
+        """Each marker accepted by the regex is dropped from parentheses."""
+        assert clean_title_for_display(f"Tougen Anki ({suffix})") == "Tougen Anki"
+
+    @pytest.mark.parametrize("suffix", SUFFIXES)
+    def test_removes_every_supported_trailing_suffix(self, suffix):
+        """Each marker accepted by the regex is dropped from the end."""
+        assert clean_title_for_display(f"Dandadan {suffix}") == "Dandadan"
