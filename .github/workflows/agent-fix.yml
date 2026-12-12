@@ -14,7 +14,8 @@ permissions:
 env:
   PR: ${{ github.event.pull_request.number }}
   MODEL: opencode-go/deepseek-v4.1-flash
-  MAX_ROUNDS: "3"
+  # ajustável sem editar o arquivo: gh variable set AGENT_MAX_ROUNDS --body 5
+  MAX_ROUNDS: ${{ vars.AGENT_MAX_ROUNDS || '3' }}
 
 jobs:
   fix:
@@ -58,9 +59,9 @@ jobs:
           set -euo pipefail
           N=$(gh api "repos/${{ github.repository }}/pulls/$PR/reviews" \
               --jq '[.[] | select(.state=="CHANGES_REQUESTED")] | length')
-          echo "rodada de correção: $N de $MAX_ROUNDS"
-          if [ "$N" -ge "$MAX_ROUNDS" ]; then
-            gh pr comment "$PR" --body "🤖 Limite de $MAX_ROUNDS rodadas atingido. Escalando para humano."
+          echo "reviews com mudanças: $N; limite de correções: $MAX_ROUNDS"
+          if [ "$N" -gt "$MAX_ROUNDS" ]; then
+            gh pr comment "$PR" --body "🤖 Limite de $MAX_ROUNDS correções atingido. Escalando para humano."
             gh pr edit "$PR" --add-label bot:escalated --remove-label bot:changes || true
             echo "stop=true" >> "$GITHUB_OUTPUT"
           fi
