@@ -2,7 +2,7 @@ name: agent-implement
 
 on:
   issues:
-    types: [labeled]
+    types: [opened, labeled]
   workflow_dispatch:
     inputs:
       issue:
@@ -24,7 +24,10 @@ jobs:
   implement:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'bot:ready' &&
+      (github.event.action == 'opened' &&
+       github.event.issue.user.login == github.repository_owner) ||
+      (github.event.action == 'labeled' &&
+       github.event.label.name == 'bot:ready' &&
        contains(fromJSON('["levyvix"]'), github.event.sender.login))
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -59,7 +62,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
-          gh issue edit "$ISSUE" --add-label bot:working --remove-label bot:ready
+          gh issue edit "$ISSUE" --add-label bot:working
+          gh issue edit "$ISSUE" --remove-label bot:ready || true
           gh issue comment "$ISSUE" --body "🤖 Implementer começou (run ${{ github.run_id }})."
 
       - name: Implementar
