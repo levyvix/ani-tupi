@@ -297,3 +297,45 @@ class TestHistoryAfterSwitch:
         assert saved["source"] == "animefire"
         assert saved["episode_idx"] == 2
         assert result.data["source"] == "animefire"
+
+
+@pytest.mark.parametrize(
+    ("source", "total", "expected"), [("anitube", 2, 1), ("local", 2, 0), ("anitube", 1, 0)]
+)
+def test_prefetch_only_once_near_end(socket_path, repository, monkeypatch, source, total, expected):
+    import httpx
+    from scrapers.loader import load_plugins
+    from models.config import settings
+
+    monkeypatch.setattr(settings.performance, "prefetch_percent", 85)
+    monkeypatch.setattr(settings.performance, "prefetch_next_episode", True)
+    monkeypatch.setattr("services.repository.rep", repository)
+    load_plugins(repository.register, plugins=["anitube"])
+    page = "https://example.com/2"
+    repository.add_episode_list("Test", ["1", "2"], ["https://example.com/1", page], "anitube")
+    requested = []
+
+    def request(method, url, **kwargs):
+        requested.append(url)
+        return httpx.Response(
+            200,
+            request=httpx.Request(method, url),
+            text="https://api.anivideo.net/videohls.php?d=https://example.com/2.m3u8",
+        )
+
+    monkeypatch.setattr(httpx, "request", request)
+    context = {
+        "anime_title": "Test",
+        "episode_number": 1,
+        "total_episodes": total,
+        "source": source,
+    }
+    events = [
+        {"event": "property-change", "name": "percent-pos", "data": percent}
+        for percent in (84, 85, 86)
+    ]
+    run_loop(socket_path, events, context)
+    assert requested == [page] * expected
+    if expected:
+        assert repository.search_player("Test", 2) == "https://example.com/2.m3u8"
+        assert requested == [page]

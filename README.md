@@ -131,6 +131,9 @@ ani-tupi
 ani-tupi --continue-watching
 ani-tupi -c
 
+# Abrir a biblioteca sem esperar por verificações online
+ani-tupi --local
+
 # 3. Buscar anime específico
 ani-tupi --query "dandadan"
 ani-tupi -q "dandadan"
@@ -234,6 +237,23 @@ vai ao ar, o anime fica fora da verificação e da barra de progresso. Se o
 AniList não informar uma data futura válida, o monitor consulta as fontes
 para evitar perder lançamentos.
 
+Quando todos os episódios pendentes estão no catálogo local com arquivos válidos,
+o monitor dispensa a consulta aos sites. Para os demais, usa primeiro as páginas
+salvas e repete a busca por título quando faltam episódios. Cada player alternativo
+só é consultado se a tentativa anterior falhar. O monitor consulta diretamente
+as páginas de episódios, mesmo com o cache interativo ativo.
+
+Em `ani-tupi config`, ajuste `airing_downloads.max_parallel_anime` (padrão 2)
+e `airing_downloads.max_parallel_sources` (padrão 3 por anime). O limite de
+downloads simultâneos também respeita `anime_download.max_parallel_downloads`.
+Use 1 em ambos os campos do monitor para executar em sequência.
+
+`ani-tupi airing status` mostra a próxima execução, o último resultado do serviço,
+falhas consecutivas recentes e o último ciclo registrado pelo aplicativo. Um
+timer ativo pode chamar um executável que foi movido. Se o diagnóstico apontar
+esse problema, rode `ani-tupi airing install` no ambiente atualizado. A presença
+de uma credencial local não garante que o AniList ainda a aceite.
+
 O intervalo padrão é de 30 minutos e pode ser alterado para um divisor de uma
 hora (`1`, `2`, `3`, `4`, `5`, `6`, `10`, `12`, `15`, `20`, `30` ou `60`) pela
 configuração do monitor. Resultados equivalentes são exibidos como um único
@@ -287,6 +307,29 @@ Tente usar o nome do anime em japonês ou romaji para maior precisão. Por exemp
 - Em vez de "Jujutsu Kaisen", mantenha como está (já é o título original)
 
 ---
+
+### Busca e reprodução
+
+Na inicialização normal, as verificações de atualização e as tentativas de
+sincronização pendentes rodam em segundo plano. Se você fechar o programa,
+o que ainda estiver na fila fica para a próxima abertura. A opção `--local`
+abre a biblioteca sem iniciar essas tarefas. A confirmação após assistir
+continua disponível.
+
+A busca progressiva compartilha um limite de 30 segundos entre tentativas.
+O app dá preferência à última fonte que reproduziu o título com sucesso.
+Fontes com falhas perdem prioridade por cinco minutos e continuam disponíveis
+como alternativas. Ajuste `performance.search_timeout_seconds` e
+`performance.source_cooldown_seconds` em `ani-tupi config`.
+
+O cache das listas de episódios separa as fontes e vale por 30 minutos.
+Quando o AniList identifica a série como finalizada, a validade passa a 24 horas.
+Para consultar sempre os sites, desative `cache.episodes_cache_enabled`.
+
+Ao atingir 85% de um episódio online, o MPV com IPC permite preparar o link
+seguinte na fonte atual. O link fica em memória por até cinco minutos.
+Isso não baixa o episódio nem altera o progresso. Ajuste
+`performance.prefetch_percent` ou desative `performance.prefetch_next_episode`.
 
 ### Atalhos Durante Reprodução
 

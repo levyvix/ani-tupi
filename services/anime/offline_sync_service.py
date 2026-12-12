@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from models.config import get_data_path, settings
 
 if TYPE_CHECKING:
-    from models.models import OfflineSyncQueue
+    from models.models import OfflineSyncQueue, OfflineSyncQueueEntry
 
 __all__ = [
     "add_to_queue",
@@ -86,11 +86,9 @@ def _save_queue(queue: OfflineSyncQueue) -> None:
     """
     queue_path = _get_queue_path()
     try:
-        import json
+        from services.anime.download_catalog import atomic_write_json
 
-        queue_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(queue_path, "w") as f:
-            json.dump(queue.model_dump(mode="json"), f, indent=2, default=str)
+        atomic_write_json(queue_path, queue.model_dump(mode="json"))
         logger.debug(f"Saved offline sync queue: {queue_path}")
     except Exception as e:
         logger.error(f"Failed to save offline sync queue: {e}")
@@ -177,9 +175,7 @@ def add_to_queue(
         file_path: Path to local episode file (for cleanup after sync)
     """
     from models.models import OfflineSyncQueueEntry
-
-    # Load current queue
-    queue = _load_queue()
+    from services.anime.download_catalog import catalog_lock
 
     entry = OfflineSyncQueueEntry(
         anime_title=anime_title,
@@ -190,6 +186,15 @@ def add_to_queue(
         file_path=str(file_path) if file_path else None,
     )
 
+    with catalog_lock(_get_queue_path()):
+        _enqueue(entry, error)
+
+
+def _enqueue(entry: OfflineSyncQueueEntry, error: Exception | None) -> None:
+    queue = _load_queue()
+    anime_title = entry.anime_title
+    episode_number = entry.episode_number
+    anilist_id = entry.anilist_id
     if not _classify_error(error):
         queue.entries = [
             pending
@@ -269,9 +274,10 @@ def retry_offline_syncs() -> dict[str, int]:
 
     # Process each entry
     entries_to_keep = []
-    failed_entries = list(queue.failed_entries)
+    failed_entries = []
 
-    for entry in queue.entries:
+    for original in queue.entries:
+        entry = original.model_copy()
         # Check if max retries exceeded
         if entry.retry_count >= settings.offline_sync.max_retry_count:
             logger.warning(
@@ -290,6 +296,7 @@ def retry_offline_syncs() -> dict[str, int]:
                 entry.episode_number,
                 0,  # num_episodes: 0 prevents false completion triggers
                 entry.anime_title,
+                only_advance=True,
             )
 
             if success:
@@ -304,7 +311,9 @@ def retry_offline_syncs() -> dict[str, int]:
                         from services.anime.local_anime_service import LocalAnimeService
 
                         service = LocalAnimeService()
-                        deleted = service.delete_episode(entry.anime_title, entry.episode_number)
+                        deleted = service.delete_episode(
+                            entry.anime_title, entry.episode_number, anilist_id=entry.anilist_id
+                        )
                         if deleted:
                             logger.info(
                                 f"🗑️  Deleted {entry.anime_title} ep {entry.episode_number} after sync"
@@ -344,24 +353,41 @@ def retry_offline_syncs() -> dict[str, int]:
                 f"❌ Exception during offline sync for {entry.anime_title} ep {entry.episode_number}: {e}"
             )
 
-    # Update queue with remaining entries
-    queue.entries = entries_to_keep
-    queue.failed_entries = failed_entries
-
-    if entries_to_keep or failed_entries:
-        _save_queue(queue)
-        logger.info(
-            "Offline sync state: %s pending, %s archived failure(s)",
-            len(entries_to_keep),
-            len(failed_entries),
-        )
-    else:
-        # Queue is empty, delete file
-        try:
-            _get_queue_path().unlink()
-            logger.debug("Offline sync queue is empty, deleted file")
-        except Exception as exc:
-            logger.debug("Failed to delete empty offline sync queue file: %s", exc)
-            pass
-
+    _merge_retries(queue, entries_to_keep, failed_entries)
     return {"successful": successful_count, "failed": failed_count}
+
+
+def _merge_retries(
+    snapshot: OfflineSyncQueue,
+    pending: list[OfflineSyncQueueEntry],
+    archived: list[OfflineSyncQueueEntry],
+) -> None:
+    """Apply retry results only to entries unchanged during the network requests."""
+    from services.anime.download_catalog import catalog_lock
+
+    def key(entry: OfflineSyncQueueEntry) -> tuple[int, int]:
+        return entry.anilist_id, entry.episode_number
+
+    originals = {key(entry): entry for entry in snapshot.entries}
+    retry = {key(entry): entry for entry in pending}
+    terminal = {key(entry): entry for entry in archived}
+    path = _get_queue_path()
+    with catalog_lock(path):
+        current = _load_queue()
+        retained = []
+        for entry in current.entries:
+            identity = key(entry)
+            if originals.get(identity) != entry:
+                retained.append(entry)
+            elif identity in retry:
+                retained.append(retry[identity])
+            elif identity in terminal:
+                current.failed_entries.append(terminal[identity])
+
+        if retained or current.failed_entries:
+            _save_queue(current.model_copy(update={"entries": retained}))
+        else:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Failed to delete empty offline sync queue file: {}", exc)

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.anime.airing_download_systemd import AiringDownloadSystemd, SystemdError
+from services.anime.airing_download_systemd import (
+    JOB_HISTORY_LIMIT,
+    AiringDownloadSystemd,
+    SystemdError,
+)
 from services.anime.airing_download_scheduler import AiringDownloadScheduler
 
 
@@ -25,11 +29,10 @@ def airing_downloads(args: Any) -> int:
 
 
 def configure(_args: Any) -> int:
-    from scrapers import loader
-    from services.repository import rep
+    from services.core.startup import ensure_anime_sources
     from services.anime.airing_download_configuration import configure_airing_downloads
 
-    loader.load_plugins(rep.register)
+    ensure_anime_sources()
     return int(configure_airing_downloads() or 0)
 
 
@@ -49,14 +52,12 @@ def install(_args: Any) -> int:
 
 
 def run(_args: Any) -> int:
-    from scrapers import loader
-    from services.repository import rep
+    from services.core.startup import ensure_anime_sources
 
-    print("Iniciando verificação de lançamentos; carregando fontes...", flush=True)
-    loader.load_plugins(rep.register)
-    print("Fontes prontas; consultando AniList e verificando episódios...", flush=True)
+    print("Consultando AniList e verificando episódios locais...", flush=True)
     monitor = AiringDownloadSystemd()
     result = AiringDownloadScheduler(
+        ensure_sources=ensure_anime_sources,
         state_path=monitor.state_path,
         lock_path=monitor.state_dir / "airing_download.lock",
         log_path=monitor.state_dir / "airing_download.log",
@@ -85,7 +86,41 @@ def status(_args: Any) -> int:
     ).status()
     print(f"Agendamento systemd: {'instalado' if systemd_status.installed else 'não instalado'}")
     print(f"Daemon systemd user: {systemd_status.daemon}")
-    print(f"Execução ativa/último estado: {last.get('status', 'unknown')}")
+    from services.anilist.client import anilist_client
+
+    if systemd_status.message:
+        print(systemd_status.message)
+    if systemd_status.installed:
+        info = monitor.diagnostics()
+        print(f"Intervalo configurado: {info.interval_minutes} min")
+        print(f"Próxima execução: {info.next_run or 'indisponível'}")
+        if info.running:
+            print(f"Serviço em execução desde {info.last_run}")
+        elif info.last_run:
+            print(
+                f"Última execução do serviço: {info.last_run} ({info.service_result}, código {info.exit_status})"
+            )
+        if info.consecutive_failures:
+            prefix = "pelo menos " if info.consecutive_failures == JOB_HISTORY_LIMIT else ""
+            print(f"Falhas consecutivas do serviço: {prefix}{info.consecutive_failures}")
+        if info.launcher_error:
+            print(f"{info.launcher_error}. Reinstale com `ani-tupi airing install`.")
+        else:
+            print("Launcher e executável disponíveis")
+    print(
+        "Credencial local do AniList:",
+        "presente" if anilist_client.is_authenticated() else "ausente",
+    )
+    print(f"Estado do monitor: {last.get('status', 'unknown')}")
+    if last.get("finished_at"):
+        print(f"Último ciclo registrado: {last['finished_at']}")
+    if last.get("total_releasing") is not None:
+        print(
+            f"Em lançamento: {last['total_releasing']} · Em dia: {last['caught_up']} · "
+            f"Já baixados: {last['already_downloaded']} · Pendentes: {last['pending']}"
+        )
+    if last.get("error"):
+        print(last["error"])
     print(f"Estado: {last.get('state_path', monitor.state_path)}")
     for anime in last.get("animes", []):
         source = anime.get("source")

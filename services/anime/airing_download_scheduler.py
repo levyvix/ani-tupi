@@ -13,18 +13,22 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Lock
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field
 from tqdm import tqdm
 
-from models.config import get_data_path, settings
+from models.config import AiringDownloadsSettings, get_data_path, settings
 from services.anilist.client import anilist_client
-from services.anime.airing_downloads import is_caught_up
+from services.anime.airing_downloads import AiringDownloadsService, is_caught_up, unwatched_range
+from services.anime.airing_sources import EffectiveAiringSource
+from services.anime.download_catalog import DownloadCatalog
 from services.repository import rep
 from utils.logging import get_logger
 
@@ -37,27 +41,13 @@ __all__ = [
 ]
 
 
-class AiringDownloadSettings(BaseModel):
-    """Runtime limits used by a single monitor cycle.
+class AiringDownloadSettings(AiringDownloadsSettings):
+    """Runtime limits used by a single monitor cycle."""
 
-    ``models.config`` owns the application-wide setting when that model is
-    available.  Keeping this small validated adapter here also lets the systemd
-    path run against older installations during an upgrade.
-    """
-
-    poll_interval_minutes: int = Field(default=30)
     max_attempts: int = Field(default=3, ge=1, le=5)
     request_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     log_max_bytes: int = Field(default=512 * 1024, ge=4096)
     log_backup_count: int = Field(default=3, ge=1, le=10)
-
-    @field_validator("poll_interval_minutes")
-    @classmethod
-    def validate_poll_interval(cls, value: int) -> int:
-        valid = {1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60}
-        if value not in valid:
-            raise ValueError(f"poll_interval_minutes must be one of {sorted(valid)}")
-        return value
 
     @classmethod
     def from_application(cls, persisted: dict[str, Any] | None = None) -> AiringDownloadSettings:
@@ -84,6 +74,21 @@ class CycleResult:
     active: bool = False
     animes: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
+    total_releasing: int = 0
+    caught_up: int = 0
+
+    @property
+    def already_downloaded(self) -> int:
+        return sum(item.get("reason") == "already_downloaded" for item in self.animes)
+
+    @property
+    def pending(self) -> int:
+        return sum(
+            item.get("status") == "failed"
+            or item.get("reason") == "source_not_configured"
+            or bool(item.get("missing_episodes"))
+            for item in self.animes
+        )
 
     @property
     def successful(self) -> int:
@@ -107,6 +112,10 @@ class CycleResult:
             "successful": self.successful,
             "failed": self.failed,
             "skipped": self.skipped,
+            "total_releasing": self.total_releasing,
+            "caught_up": self.caught_up,
+            "already_downloaded": self.already_downloaded,
+            "pending": self.pending,
             "animes": self.animes,
             "error": self.error,
         }
@@ -201,7 +210,10 @@ class AiringDownloadScheduler:
         lock_path: Path | None = None,
         log_path: Path | None = None,
         show_progress: bool | None = None,
+        ensure_sources: Callable[[], None] | None = None,
     ) -> None:
+        self._init_lock = Lock()
+        self._ensure_sources = ensure_sources
         self.client = client or anilist_client
         self.repository = repository or rep
         self.download_service = download_service
@@ -282,74 +294,64 @@ class AiringDownloadScheduler:
             return {"status": "invalid", "state_path": str(self.state_path)}
 
     def _run_locked(self, started_at: str) -> CycleResult:
-        animes: list[dict[str, Any]] = []
         try:
             if hasattr(self.client, "is_authenticated") and not self.client.is_authenticated():
                 raise RuntimeError("Autenticação AniList não encontrada ou inválida.")
-            entries = self._fetch_entries()
             now = time.time()
-            entries = [
-                entry
-                for entry in entries
-                if not isinstance(entry, dict) or not is_caught_up(entry, now=now)
-            ]
+            entries = {}
+            caught_up = total_releasing = 0
+            seen = set()
+            for entry in self._fetch_entries():
+                media = _value(entry, "media", entry)
+                anime_id = _value(media, "id")
+                if not isinstance(anime_id, int) or anime_id <= 0 or anime_id in seen:
+                    continue
+                seen.add(anime_id)
+                if self._is_releasing(media):
+                    total_releasing += 1
+                    if isinstance(entry, dict) and is_caught_up(entry, now=now):
+                        caught_up += 1
+                        continue
+                entries[anime_id] = entry
         except Exception as exc:  # one cycle must terminate cleanly and observably
             error = _safe_error(exc)
             self._append_log(f"cycle failed before anime processing: {error}")
             return CycleResult(1, "failed", started_at, _now(), error=error)
 
-        seen_ids: set[int] = set()
-        progress = tqdm(
-            total=len(entries),
-            desc="Animes",
-            unit="anime",
-            disable=not self.show_progress,
-            position=0,
-            bar_format=(
-                "{desc} ᗧ{bar} {percentage:3.0f}% {n_fmt}/{total_fmt} [{elapsed}<{remaining}]"
-            ),
+        # The legacy adapter mutates the repository's selected anime.
+        # The bound-source path uses independent episode pages and can overlap.
+        parallel = self.processor is not None or hasattr(self.binding_resolver, "effective")
+        workers = (
+            min(self.settings.max_parallel_anime, settings.anime_download.max_parallel_downloads)
+            if parallel
+            else 1
         )
-        for entry in entries:
-            anilist_id = _value(_value(entry, "media", entry), "id")
-            if not isinstance(anilist_id, int) or anilist_id <= 0 or anilist_id in seen_ids:
+        with (
+            tqdm(
+                total=len(entries),
+                desc="Animes",
+                unit="anime",
+                disable=not self.show_progress,
+                position=0,
+                bar_format="{desc} ᗧ{bar} {percentage:3.0f}% {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
+            ) as progress,
+            ThreadPoolExecutor(max_workers=workers) as pool,
+        ):
+            futures = [
+                pool.submit(self._process_entry, anime_id, entry)
+                for anime_id, entry in entries.items()
+            ]
+            for future in as_completed(futures):
+                record = future.result()
+                if record.get("error"):
+                    self._append_log(f"anime {record['anilist_id']} failed: {record['error']}")
+                progress.set_postfix_str(
+                    f"{record['title'][:30]} · {record.get('status', 'em andamento')}",
+                    refresh=False,
+                )
                 progress.update(1)
-                continue
-            seen_ids.add(anilist_id)
-            media = _value(entry, "media", entry)
-            title = (
-                _value(_value(media, "title", {}), "english")
-                or _value(_value(media, "title", {}), "romaji")
-                or _value(media, "title", "Desconhecido")
-            )
-            record = {"anilist_id": anilist_id, "title": str(title)}
-            progress.set_postfix_str(str(title)[:36], refresh=True)
-            try:
-                if not self._is_releasing(media):
-                    record.update(status="skipped", reason="not_releasing", skipped=1)
-                else:
-                    resolved = self._resolve_binding(anilist_id)
-                    binding = _value(resolved, "binding", resolved)
-                    origin = _value(resolved, "origin", "configured")
-                    if binding is None:
-                        record.update(status="skipped", reason="source_not_configured", skipped=1)
-                    else:
-                        record.update(
-                            source=_value(binding, "source"),
-                            source_origin=origin,
-                        )
-                        processed = self._process_anime(entry, binding, str(title))
-                        record.update(processed)
-            except Exception as exc:
-                error = _safe_error(exc)
-                record.update(status="failed", reason="processing_error", error=error, failed=1)
-                self._append_log(f"anime {anilist_id} failed: {error}")
-            animes.append(record)
-            progress.set_postfix_str(
-                f"{str(title)[:30]} · {record.get('status', 'em andamento')}",
-                refresh=False,
-            )
-            progress.update(1)
-        progress.close()
+            # Keep status deterministic regardless of completion order.
+            animes = [future.result() for future in futures]
 
         failed = any(item.get("status") == "failed" for item in animes)
         result = CycleResult(
@@ -358,12 +360,40 @@ class AiringDownloadScheduler:
             started_at,
             _now(),
             animes=animes,
+            total_releasing=total_releasing,
+            caught_up=caught_up,
         )
         self._append_log(
             f"cycle completed: anime={len(animes)} successful={result.successful} "
             f"failed={result.failed} skipped={result.skipped}"
         )
         return result
+
+    def _process_entry(self, anilist_id: int, entry: Any) -> dict[str, Any]:
+        media = _value(entry, "media", entry)
+        title = (
+            _value(_value(media, "title", {}), "english")
+            or _value(_value(media, "title", {}), "romaji")
+            or _value(media, "title", "Desconhecido")
+        )
+        record: dict[str, Any] = {"anilist_id": anilist_id, "title": str(title)}
+        try:
+            if not self._is_releasing(media):
+                return dict(record, status="skipped", reason="not_releasing", skipped=1)
+            resolved = self._resolve_binding(anilist_id)
+            binding = _value(resolved, "binding", resolved)
+            if binding is None:
+                return dict(record, status="skipped", reason="source_not_configured", skipped=1)
+            record.update(
+                source=_value(binding, "source"),
+                source_origin=_value(resolved, "origin", "configured"),
+            )
+            record.update(self._process_anime(entry, binding, str(title)))
+        except Exception as exc:
+            record.update(
+                status="failed", reason="processing_error", error=_safe_error(exc), failed=1
+            )
+        return record
 
     def _fetch_entries(self) -> list[Any]:
         result_method = getattr(self.client, "get_watching_releasing_entries", None)
@@ -428,110 +458,16 @@ class AiringDownloadScheduler:
     def _process_anime(self, entry: Any, binding: Any, title: str) -> dict[str, Any]:
         if self.processor is not None:
             return dict(self.processor(entry, binding))
-        if self.download_service is None:
-            from services.anime.download_service import AnimeDownloadService
+        with self._init_lock:
+            if self.download_service is None:
+                from services.anime.download_service import AnimeDownloadService
 
-            self.download_service = AnimeDownloadService()
+                self.download_service = AnimeDownloadService()
 
         if hasattr(self.binding_resolver, "effective"):
-            from services.anime.airing_downloads import AiringDownloadsService
+            return self._process_bound_anime(entry, binding)
 
-            selection = AiringDownloadsService(
-                client=self.client,
-                repository=self.repository,
-                source_store=self.binding_resolver,
-            ).select_for_entry(entry)
-            selected_binding = selection.source.binding
-            if selected_binding is None:
-                return {
-                    "status": "skipped",
-                    "reason": selection.source.reason or "source_not_configured",
-                    "skipped": 1,
-                }
-            if not selection.episodes:
-                return {
-                    "status": "skipped",
-                    "reason": "no_available_episodes",
-                    "skipped": 1,
-                }
-            successful = failed = skipped = 0
-            anilist_id = _value(_value(entry, "media", entry), "id")
-            for candidate in selection.episodes:
-                candidates = getattr(selection, "candidates_by_episode", {}).get(
-                    candidate.episode_number, (candidate,)
-                )
-                episode_done = False
-                # Match playback's rank-major fallback: try each source's best
-                # player URL first, then each source's next URL. Re-extract the
-                # player URLs on a failed round so signed CDN URLs, tokens and
-                # expiry timestamps are refreshed before retrying.
-                for _attempt in range(self.settings.max_attempts):
-                    resolved_sources = []
-                    for source_candidate in candidates:
-                        candidate_binding = _binding_for_source(
-                            selected_binding, source_candidate.source
-                        )
-                        player_urls = self._resolve_player_urls(
-                            source_candidate.url, source_candidate.source
-                        )
-                        if player_urls:
-                            resolved_sources.append(
-                                (source_candidate, candidate_binding, player_urls)
-                            )
-
-                    for rank in range(max((len(item[2]) for item in resolved_sources), default=0)):
-                        for source_candidate, candidate_binding, player_urls in resolved_sources:
-                            if rank >= len(player_urls):
-                                continue
-                            player_url = player_urls[rank]
-                            result = self.download_service.download_episodes(
-                                anime_title=_value(
-                                    candidate_binding, "title", selected_binding.title
-                                ),
-                                range_input=str(source_candidate.source_episode_number),
-                                total_episodes=source_candidate.source_episode_number,
-                                get_episode_url=lambda _n, u=player_url, s=source_candidate.source: (
-                                    u,
-                                    s,
-                                ),
-                                anilist_id=anilist_id,
-                                season=source_candidate.season,
-                                catalog_episode_number=source_candidate.episode_number,
-                                source=source_candidate.source,
-                                variant=_value(
-                                    candidate_binding, "variant", selected_binding.variant
-                                ),
-                                silent=not self.show_progress,
-                                strict=True,
-                                headers=_binding_headers(candidate_binding),
-                                # Playback passes the episode page as referrer
-                                # for every extracted player candidate.
-                                referrer=source_candidate.url,
-                                max_attempts=1,
-                                request_timeout_seconds=self.settings.request_timeout_seconds,
-                                progress_position=1 if self.show_progress else 0,
-                            )
-                            attempt_successful = int(_value(result, "successful", 0) or 0)
-                            attempt_skipped = len(_value(result, "skipped", []) or [])
-                            if attempt_successful or attempt_skipped:
-                                successful += attempt_successful
-                                skipped += attempt_skipped
-                                episode_done = True
-                                break
-                        if episode_done:
-                            break
-                    if episode_done:
-                        break
-                if not episode_done:
-                    failed += 1
-            return {
-                "status": "failed" if failed else "completed",
-                "successful": successful,
-                "failed": failed,
-                "skipped": skipped,
-                "reason": "download_failed" if failed else "downloaded_or_current",
-            }
-
+        self._load_sources()
         # This is a conservative adapter for the current repository contract.
         # Newer download services can replace it by accepting ``processor``.
         source = _value(binding, "source")
@@ -602,6 +538,113 @@ class AiringDownloadScheduler:
             "skipped": skipped,
             "reason": "download_failed" if failed else "downloaded_or_current",
         }
+
+    def _load_sources(self) -> None:
+        with self._init_lock:
+            if self._ensure_sources is not None:
+                self._ensure_sources()
+                self._ensure_sources = None
+
+    def _local_episodes(self, anilist_id: int, binding: Any) -> frozenset[int]:
+        if not settings.anime_download.skip_already_downloaded or not hasattr(
+            self.download_service, "db_path"
+        ):
+            return frozenset()
+        catalog = DownloadCatalog(self.download_service.db_path, self.download_service.download_dir)
+        season = binding.params.get("season", 1)
+        return frozenset(
+            ep.episode_number
+            for ep in catalog.list_episodes(anilist_id, season=season, variant=binding.variant)
+        )
+
+    def _process_bound_anime(self, entry: dict, binding: Any) -> dict[str, Any]:
+        anilist_id = entry["media"]["id"]
+        local = self._local_episodes(anilist_id, binding)
+        backlog = unwatched_range(entry, now=time.time())
+        if backlog is not None and all(number in local for number in backlog):
+            return {"status": "skipped", "reason": "already_downloaded", "skipped": len(backlog)}
+
+        self._load_sources()
+        selector = AiringDownloadsService(
+            client=self.client, repository=self.repository, source_store=self.binding_resolver
+        )
+        with ThreadPoolExecutor(max_workers=self.settings.max_parallel_sources) as executor:
+            selection = selector.select_for_entry(
+                entry,
+                source=EffectiveAiringSource(binding, "binding"),
+                local=local,
+                executor=executor,
+            )
+        missing = sum(
+            number not in local and number not in selection.candidates_by_episode
+            for number in backlog or ()
+        )
+        if not selection.episodes:
+            return {
+                "status": "skipped",
+                "reason": "no_available_episodes",
+                "skipped": 1,
+                "missing_episodes": missing,
+            }
+
+        selected_binding = selection.source.binding
+        successful = failed = skipped = 0
+        for candidates in selection.candidates_by_episode.values():
+            for source_candidate, player_url in self._player_attempts(candidates):
+                candidate_binding = _binding_for_source(selected_binding, source_candidate.source)
+                result = self.download_service.download_episodes(
+                    anime_title=_value(candidate_binding, "title", selected_binding.title),
+                    range_input=str(source_candidate.source_episode_number),
+                    total_episodes=source_candidate.source_episode_number,
+                    get_episode_url=lambda _n, u=player_url, s=source_candidate.source: (
+                        u,
+                        s,
+                    ),
+                    anilist_id=anilist_id,
+                    season=source_candidate.season,
+                    catalog_episode_number=source_candidate.episode_number,
+                    source=source_candidate.source,
+                    variant=_value(candidate_binding, "variant", selected_binding.variant),
+                    silent=not self.show_progress,
+                    strict=True,
+                    headers=_binding_headers(candidate_binding),
+                    # Playback passes the episode page as referrer
+                    # for every extracted player candidate.
+                    referrer=source_candidate.url,
+                    max_attempts=1,
+                    request_timeout_seconds=self.settings.request_timeout_seconds,
+                    progress_position=None if self.show_progress else 0,
+                )
+                attempt_successful = int(_value(result, "successful", 0) or 0)
+                attempt_skipped = len(_value(result, "skipped", []) or [])
+                if attempt_successful or attempt_skipped:
+                    successful += attempt_successful
+                    skipped += attempt_skipped
+                    break
+            else:
+                failed += 1
+        return {
+            "status": "failed" if failed else "completed",
+            "successful": successful,
+            "failed": failed,
+            "skipped": skipped,
+            "missing_episodes": missing,
+            "reason": "download_failed" if failed else "downloaded_or_current",
+        }
+
+    def _player_attempts(self, candidates: tuple) -> Iterator[tuple[Any, str]]:
+        """Resolve each source just before its first attempt, preserving rank order."""
+        for _attempt in range(self.settings.max_attempts):
+            alternatives = []
+            for candidate in candidates:
+                urls = self._resolve_player_urls(candidate.url, candidate.source)
+                if urls:
+                    yield candidate, urls[0]
+                    alternatives.append((candidate, urls[1:]))
+            for rank in range(max((len(urls) for _, urls in alternatives), default=0)):
+                for candidate, urls in alternatives:
+                    if rank < len(urls):
+                        yield candidate, urls[rank]
 
     def _resolve_player_urls(self, page_url: str, source: str) -> list[str]:
         method = getattr(self.repository, "search_player_from_page", None)

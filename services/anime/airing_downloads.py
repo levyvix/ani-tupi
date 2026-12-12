@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ __all__ = [
     "AiringEpisodeSelector",
     "filter_current_releasing",
     "is_caught_up",
+    "unwatched_range",
     "select_published_episodes",
 ]
 
@@ -123,14 +125,20 @@ def _future_airing_cutoff(media: dict, now: float) -> int | None:
     return None
 
 
-def is_caught_up(entry: dict, *, now: float) -> bool:
-    """Skip source lookup only when the schedule rules out unseen episodes."""
+def unwatched_range(entry: dict, *, now: float) -> range | None:
+    """Return the AniList backlog, or None when no trustworthy cutoff exists."""
     media = entry.get("media")
     progress = entry.get("progress")
-    if not isinstance(media, dict) or not isinstance(progress, int):
-        return False
+    if not isinstance(media, dict) or not isinstance(progress, int) or progress < 0:
+        return None
     cutoff = _future_airing_cutoff(media, now)
-    return cutoff is not None and progress >= cutoff - 1
+    return range(progress + 1, cutoff) if cutoff is not None else None
+
+
+def is_caught_up(entry: dict, *, now: float) -> bool:
+    """Skip source lookup only when the schedule rules out unseen episodes."""
+    backlog = unwatched_range(entry, now=now)
+    return backlog is not None and not backlog
 
 
 def select_published_episodes(
@@ -225,7 +233,7 @@ class AiringDownloadsService:
     def _refresh_source_binding(
         self, anilist_id: int, binding: AiringSourceBinding
     ) -> AiringSourceBinding:
-        """Repeat the normal title search before resolving airing episodes."""
+        """Recover missing or stale source pages using a title search."""
         search_anime = getattr(self.repository, "search_anime", None)
         if not callable(search_anime):
             return binding
@@ -315,34 +323,65 @@ class AiringDownloadsService:
             )
         return bindings
 
-    def select_for_entry(self, entry: dict) -> AiringSelection:
-        """Resolve one binding and merge published episodes across its sources."""
+    def _list_candidates(
+        self, entry: dict, binding: AiringSourceBinding
+    ) -> list[AiringEpisodeCandidate] | AiringDownloadSelectionError:
+        try:
+            return select_published_episodes(entry, binding, self.fetch_source_episodes(binding))
+        except AiringDownloadSelectionError as exc:
+            return exc
+
+    def select_for_entry(
+        self,
+        entry: dict,
+        *,
+        source: EffectiveAiringSource | None = None,
+        local: frozenset[int] = frozenset(),
+        executor: Executor | None = None,
+    ) -> AiringSelection:
+        """List saved pages first, rediscovering sources only for missing episodes."""
         media = entry.get("media") if isinstance(entry, dict) else None
         anilist_id = media.get("id") if isinstance(media, dict) else None
         if not isinstance(anilist_id, int) or anilist_id <= 0:
             raise AiringDownloadSelectionError("Watching entry has no valid AniList ID")
-        source = self.effective_source(anilist_id)
+        source = source or self.effective_source(anilist_id)
         if source.binding is None:
             raise AiringDownloadSelectionError(source.reason or "no usable source binding")
-        refreshed_binding = self._refresh_source_binding(anilist_id, source.binding)
-        if refreshed_binding is not source.binding:
-            source = EffectiveAiringSource(
-                refreshed_binding,
-                getattr(source, "origin", "binding"),
-                getattr(source, "reason", None),
-            )
+
+        bindings = self._source_bindings(source.binding)
+
+        def lookup(binding: AiringSourceBinding):
+            return self._list_candidates(entry, binding)
+
+        # Executor.map returns results in saved priority order even if the
+        # secondary source finishes first. Reuse unchanged pages after refresh.
+        run = executor.map if executor else map
+        results = list(run(lookup, bindings))
+        listed = {ep.episode_number for batch in results if isinstance(batch, list) for ep in batch}
+        backlog = unwatched_range(entry, now=time.time())
+        if not listed or any(n not in local and n not in listed for n in backlog or ()):
+            refreshed = self._refresh_source_binding(anilist_id, source.binding)
+            if refreshed is not source.binding:
+                source = EffectiveAiringSource(
+                    refreshed, getattr(source, "origin", "binding"), getattr(source, "reason", None)
+                )
+                updated = self._source_bindings(refreshed)
+                additions = [binding for binding in updated if binding not in bindings]
+                results.extend(run(lookup, additions))
+                bindings.extend(additions)
+                results = [results[bindings.index(binding)] for binding in updated]
+
         merged: dict[int, list[AiringEpisodeCandidate]] = {}
         errors: list[AiringDownloadSelectionError] = []
         fetched_source = False
-        for binding in self._source_bindings(source.binding):
-            try:
-                batches = self.fetch_source_episodes(binding)
-                episodes = select_published_episodes(entry, binding, batches)
-            except AiringDownloadSelectionError as exc:
-                errors.append(exc)
+        for episodes in results:
+            if isinstance(episodes, AiringDownloadSelectionError):
+                errors.append(episodes)
                 continue
             fetched_source = True
             for episode in episodes:
+                if episode.episode_number in local:
+                    continue
                 candidates = merged.setdefault(episode.episode_number, [])
                 if not any(
                     item.source == episode.source and item.url == episode.url for item in candidates
@@ -353,10 +392,8 @@ class AiringDownloadsService:
             raise AiringDownloadSelectionError(
                 "all aggregated sources failed: " + "; ".join(str(error) for error in errors)
             ) from errors[-1]
-        candidates_by_episode = {number: tuple(candidates) for number, candidates in merged.items()}
-        episodes = tuple(
-            candidates_by_episode[number][0] for number in sorted(candidates_by_episode)
-        )
+        candidates_by_episode = {number: tuple(merged[number]) for number in sorted(merged)}
+        episodes = tuple(candidates[0] for candidates in candidates_by_episode.values())
         return AiringSelection(source, episodes, candidates_by_episode)
 
 

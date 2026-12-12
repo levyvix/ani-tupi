@@ -53,6 +53,7 @@ def _handle_anilist_download(anime_title: str, total_episodes: int | None) -> No
         anime_title: Title used to search scrapers
         total_episodes: Total episodes available (None/<=0 aborts)
     """
+    from services.core.startup import ensure_anime_sources
     from services.anime.download_service import AnimeDownloadService
     from services.anime.playback_service import get_episode_url_and_source
     from utils.range_parser import RangeParseError
@@ -74,6 +75,7 @@ def _handle_anilist_download(anime_title: str, total_episodes: int | None) -> No
             return (result.player_url, result.source or "unknown")
         return None
 
+    ensure_anime_sources()
     service = AnimeDownloadService()
     try:
         with loading("Baixando episódios..."):

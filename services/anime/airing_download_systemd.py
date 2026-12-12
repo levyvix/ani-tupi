@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -16,11 +17,32 @@ from models.config import get_data_path, get_user_config_path, settings
 from .airing_download_cron import AiringDownloadConfigStore, AiringDownloadLauncher, CronError
 from .airing_download_scheduler import AiringDownloadSettings
 
-__all__ = ["AiringDownloadSystemd", "SystemdError", "SystemdStatus"]
+__all__ = [
+    "AiringDownloadSystemd",
+    "SystemdError",
+    "SystemdStatus",
+    "MonitorDiagnostics",
+    "JOB_HISTORY_LIMIT",
+]
 
 
 SERVICE_NAME = "ani-tupi-airing-download.service"
 TIMER_NAME = "ani-tupi-airing-download.timer"
+
+
+JOB_HISTORY_LIMIT = 10
+
+
+@dataclass(frozen=True)
+class MonitorDiagnostics:
+    last_run: str | None
+    next_run: str | None
+    service_result: str | None
+    running: bool
+    exit_status: str | None
+    consecutive_failures: int | None
+    launcher_error: str | None
+    interval_minutes: int
 
 
 class SystemdError(RuntimeError):
@@ -183,6 +205,81 @@ class AiringDownloadSystemd:
         if enabled.returncode != 0 and (self.service_path.exists() or self.timer_path.exists()):
             message = _decode_output(enabled.stderr).strip() or "timer não habilitado"
         return self._status(installed, daemon, True, message)
+
+    def _launcher_error(self) -> str | None:
+        if not self.launcher_path.is_file() or not os.access(self.launcher_path, os.X_OK):
+            return f"Launcher ausente ou sem permissão de execução em {self.launcher_path}"
+        try:
+            lines = self.launcher_path.read_text(encoding="utf-8").splitlines()
+            command = shlex.split(next(line for line in lines if line.startswith("exec ")))
+            executable = Path(command[1])
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                return f"Executável ausente ou sem permissão de execução em {executable}"
+            if "--project" in command:
+                project = Path(command[command.index("--project") + 1])
+                if not (project / "pyproject.toml").is_file():
+                    return f"Projeto ausente em {project}"
+        except (OSError, StopIteration, ValueError, IndexError):
+            return f"Launcher inválido em {self.launcher_path}"
+        return None
+
+    def _diagnostic_output(self, tool: str, *args: str) -> str:
+        executable = self.which(tool)
+        if not executable:
+            return ""
+        try:
+            result = self.runner(
+                [executable, "--user", *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return _decode_output(result.stdout) if result.returncode == 0 else ""
+
+    def diagnostics(self) -> MonitorDiagnostics:
+        """Inspect the service independently of the timer and saved application state."""
+
+        def properties(unit: str, fields: str) -> dict[str, str]:
+            output = self._diagnostic_output("systemctl", "show", unit, f"--property={fields}")
+            return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+        service = properties(
+            SERVICE_NAME, "ActiveState,Result,ExecMainStatus,ExecMainStartTimestamp"
+        )
+        timer = properties(TIMER_NAME, "NextElapseUSecRealtime")
+        # Read job outcomes only. A broken launcher never reaches the app log.
+        outcomes = self._diagnostic_output(
+            "journalctl",
+            f"USER_UNIT={SERVICE_NAME}",
+            "JOB_RESULT=failed",
+            "JOB_RESULT=done",
+            "--no-pager",
+            "-r",
+            "-n",
+            str(JOB_HISTORY_LIMIT),
+            "-o",
+            "cat",
+            "--output-fields=JOB_RESULT",
+        ).splitlines()
+        failures = None
+        if outcomes and outcomes[0] in ("done", "failed"):
+            failures = outcomes.index("done") if "done" in outcomes else len(outcomes)
+        started = service.get("ExecMainStartTimestamp")
+        return MonitorDiagnostics(
+            last_run=started,
+            next_run=timer.get("NextElapseUSecRealtime"),
+            service_result=service.get("Result") if started else None,
+            running=service.get("ActiveState") in ("activating", "active"),
+            exit_status=service.get("ExecMainStatus"),
+            consecutive_failures=failures,
+            launcher_error=self._launcher_error(),
+            interval_minutes=AiringDownloadSettings.from_application(
+                self.config_store.load()
+            ).poll_interval_minutes,
+        )
 
     def _status(
         self, installed: bool, daemon: str, available: bool, message: str | None

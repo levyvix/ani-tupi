@@ -11,6 +11,9 @@ def _run_command(module_name: str, handler_name: str, args):
 
 
 def anime_cmd(args):
+    from services.core.startup import ensure_anime_sources
+
+    ensure_anime_sources()
     return _run_command("anime", "anime", args)
 
 
@@ -162,6 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Mostrar versão local e comparar com a release remota",
     )
     parser.add_argument("--continue-watching", "-c", action="store_true", dest="continue_watching")
+    parser.add_argument("--local", action="store_true", help="Abrir a biblioteca local diretamente")
     parser.add_argument("--manga", "-m", action="store_true")
     parser.add_argument(
         "--list-sources", action="store_true", help="Listar todas as fontes de anime disponíveis"
@@ -187,8 +191,10 @@ def cli() -> None:
     if args.command == "airing" and airing_action is None:
         parser.parse_args(["airing", "--help"])
 
-    if airing_action:
+    if airing_action or args.local:
         conflicts = []
+        if args.local and args.command:
+            conflicts.append(args.command)
         if args.query:
             conflicts.append("--query")
         if args.episode is not None:
@@ -208,7 +214,8 @@ def cli() -> None:
         if args.version:
             conflicts.append("--version")
         if conflicts:
-            parser.error("airing não pode ser combinado com: " + ", ".join(conflicts))
+            option = "--local" if args.local else "airing"
+            parser.error(f"{option} não pode ser combinado com: " + ", ".join(conflicts))
 
     # Keep parser-only commands lightweight; configure logging only after the
     # parser has accepted an actual command.
@@ -231,38 +238,15 @@ def cli() -> None:
         show_version_info()
         sys.exit(0)
 
-    run_startup_update_check()
+    if args.local:
+        handle_local_library(args)
+        return
 
-    # Load plugins once at startup
-    from scrapers import loader
-    from services.repository import rep
-
-    logger.info("🔌 Carregando fontes de anime...")
-    loader.load_plugins(rep.register)
-    logger.info(f"✅ {len(rep.get_active_sources())} fonte(s) carregada(s).")
-
-    # Retry offline AniList syncs on startup
-    from models.config import settings
-
-    if settings.offline_sync.enable_auto_retry:
-        from services.anime.offline_sync_service import retry_offline_syncs
-
-        logger.info("📡 Verificando sincronizações pendentes com o AniList...")
-        result = retry_offline_syncs()
-        if result["successful"] > 0 or result["failed"] > 0:
-            logger.info(
-                f"📡 Sincronização offline: {result['successful']} ok, "
-                f"{result['failed']} falha(s) no ciclo; consulte offline_sync_queue.json "
-                "para entradas pendentes e arquivadas"
-            )
-
-    # Show active sources
-    active_sources = rep.get_active_sources()
-    if active_sources:
-        logger.debug(f"ℹ️  Fontes ativas: {', '.join(active_sources)}")
-
-    # Handle --list-sources before other commands
     if args.list_sources:
+        from services.core.startup import ensure_anime_sources
+        from services.repository import rep
+
+        ensure_anime_sources()
         sources = rep.get_active_sources()
         if sources:
             logger.info("\n🔌 Fontes de anime disponíveis:")
@@ -277,6 +261,10 @@ def cli() -> None:
         handle_clear_cache(args.clear_cache)
         sys.exit(0)
 
+    from services.core.startup import start_background_tasks
+
+    start_background_tasks(run_startup_update_check)
+
     # Handle commands
     if args.command == "anilist":
         if args.action == "auth":
@@ -290,7 +278,9 @@ def cli() -> None:
             manga_cmd(args)
         elif args.random:
             from commands.anime import handle_random_anime
+            from services.core.startup import ensure_anime_sources
 
+            ensure_anime_sources()
             handle_random_anime(args)
         else:
             # Query or continue_watching - use anime command

@@ -171,3 +171,41 @@ def test_remove_succeeds_without_systemd_when_units_are_absent(tmp_path: Path):
 
     assert result.installed is False
     assert result.daemon == "indisponível"
+
+
+def test_diagnostics_distinguish_active_timer_from_broken_launcher(tmp_path):
+    def run(command, **kwargs):
+        if command[0].endswith("journalctl"):
+            output = "failed\nfailed\ndone\nfailed\n"
+        elif TIMER_NAME in command:
+            output = "NextElapseUSecRealtime=Sat 06:30\n"
+        else:
+            output = "Result=exit-code\nExecMainStatus=127\nActiveState=failed\nExecMainStartTimestamp=Sat 06:00\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monitor = AiringDownloadSystemd(
+        state_dir=tmp_path,
+        user_unit_dir=tmp_path,
+        runner=run,
+        which=lambda name: f"/usr/bin/{name}",
+    )
+    monitor.launcher_path.write_text("#!/bin/sh\nexec '/missing path/uv' run ani-tupi airing run\n")
+    monitor.launcher_path.chmod(0o700)
+    info = monitor.diagnostics()
+    assert info.service_result == "exit-code"
+    assert info.exit_status == "127"
+    assert info.consecutive_failures == 2
+    assert info.next_run == "Sat 06:30"
+    assert info.last_run == "Sat 06:00"
+    assert info.launcher_error
+    assert "/missing path/uv" in info.launcher_error
+
+
+def test_diagnostics_handle_missing_tools_and_malformed_script(tmp_path):
+    monitor = AiringDownloadSystemd(state_dir=tmp_path, which=lambda _: None)
+    monitor.launcher_path.write_text("exec 'invalid")
+    monitor.launcher_path.chmod(0o700)
+    info = monitor.diagnostics()
+    assert info.launcher_error
+    assert info.consecutive_failures is None
+    assert info.service_result is None

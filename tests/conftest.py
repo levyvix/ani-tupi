@@ -52,8 +52,11 @@ def repository(test_settings):
 
 
 @pytest.fixture(autouse=True)
-def reset_repository():
-    """Auto-reset repository singleton before each test."""
+def reset_repository(monkeypatch):
+    """Isolate repository state and source preferences from the user cache."""
+    from utils import cache
+
+    monkeypatch.setattr(cache, "_global_cache", cache.MemoryCache())
     Repository.reset_singleton()
     yield
     Repository.reset_singleton()

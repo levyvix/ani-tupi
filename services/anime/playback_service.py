@@ -19,10 +19,11 @@ Seções:
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import Callable, NamedTuple
 
 import httpx
@@ -33,6 +34,7 @@ from services.anilist.anilist_service import discover_anilist_info
 from services.anilist.client import anilist_client
 from services.core.history_service import load_history
 from services.repository import rep
+from services.repository.source_priority import order_sources, record_playback
 from services.anime.local_anime_service import LocalAnimeService
 from utils.logging import get_logger
 from utils.video_player import VideoPlayer, VideoPlaybackResult
@@ -98,7 +100,39 @@ class PlaybackCoordinator:
             sources: Dict of {source_name: plugin} pairs
         """
         self.sources = sources
+        self._prefetch_lock = Lock()
+        self._worker: Thread | None = None
+        self._prepared: tuple[str, str, float, list[str]] | None = None
         self.anime_to_anilist_id = {}  # For cache key optimization
+
+    def prefetch(self, page: str, source: str) -> Thread | None:
+        """Prepare one page in memory, without downloading or marking it watched."""
+        if not settings.performance.prefetch_next_episode or source not in self.sources:
+            return None
+
+        def resolve() -> None:
+            candidates = self.search_player_from_page(page, source)
+            with self._prefetch_lock:
+                if candidates:
+                    self._prepared = (page, source, time.monotonic(), candidates)
+
+        with self._prefetch_lock:
+            if self._worker and self._worker.is_alive():
+                return None
+            self._prepared = None
+            self._worker = Thread(target=resolve, daemon=True, name="ani-tupi-prefetch")
+            self._worker.start()
+            return self._worker
+
+    def _take_prepared(self, page: str, source: str) -> list[str]:
+        with self._prefetch_lock:
+            if self._prepared is None or self._prepared[:2] != (page, source):
+                return []
+            _, _, created, candidates = self._prepared
+            self._prepared = None
+            if time.monotonic() - created >= settings.performance.prefetch_ttl_seconds:
+                return []
+            return candidates
 
     def _detect_source_from_url(self, url: str) -> str | None:
         """Detect which scraper source a URL belongs to based on domain.
@@ -186,17 +220,10 @@ class PlaybackCoordinator:
 
             # Group URLs by source
             sources_urls = defaultdict(list)
-            for url, source in sources_with_urls:
+            for url, source in order_sources(sources_with_urls, anime):
                 sources_urls[source].append((url, source))
 
-            # Sort sources by priority
-            sorted_sources = sorted(
-                sources_urls.keys(),
-                key=lambda s: priority_map.get(s, len(priority_order)),
-            )
-
-            # Try sources in configured priority order (SEQUENTIALLY to respect priority)
-            for source_name in sorted_sources:
+            for source_name in sources_urls:
                 if container:
                     # Already found a video, stop searching
                     break
@@ -213,6 +240,9 @@ class PlaybackCoordinator:
                         break
 
                     try:
+                        if prepared := self._take_prepared(url, source):
+                            container.extend(prepared)
+                            break
                         # Run each attempt in its own thread so a stalled source
                         # does not block later fallback attempts.
                         event = Event()
@@ -283,6 +313,8 @@ class PlaybackCoordinator:
         Returns:
             Ordered list of candidate video URLs, or an empty list if extraction fails
         """
+        if prepared := self._take_prepared(page_url, source_name):
+            return prepared
         if source_name not in self.sources:
             logger.warning(f"Source '{source_name}' not registered, cannot extract video")
             return []
@@ -518,6 +550,11 @@ def play_episode_with_fallback(
             last_result = result
             sources_tried.append((source, result.exit_code))
 
+            if not debug and result.exit_code != MPV_USER_ABORT_CODE:
+                final_source = result.data.get("source") if isinstance(result.data, dict) else None
+                record_playback(
+                    anime_title, final_source or source, successful=result.exit_code == 0
+                )
             if result.exit_code in (MPV_USER_ABORT_CODE, 0):
                 return PlaybackFallbackResult(
                     playback_result=result,
@@ -601,6 +638,12 @@ class EpisodePlaybackResult:
     error_message: str | None
     is_local: bool = False
     file_path: Path | None = None
+
+    def resolve_candidate(self, url: str, source: str) -> list[str]:
+        """Pass through an already resolved stream and resolve other pages on demand."""
+        if url == self.player_url:
+            return [url]
+        return rep.search_player_from_page(url, source)
 
 
 # =============================================================================
@@ -950,6 +993,8 @@ def sync_progress_to_anilist(
     num_episodes: int | None,
     anime_title: str | None = None,
     total_episodes: int | None = None,
+    *,
+    only_advance: bool = False,
 ) -> bool:
     """Sync episode progress to AniList.
 
@@ -969,6 +1014,7 @@ def sync_progress_to_anilist(
         num_episodes: Total number of episodes available from the scraper
         anime_title: Original anime title (for cache cleanup if ID is invalid)
         total_episodes: Total number of episodes known by AniList, when available
+        only_advance: Ignore queued progress already reached on AniList.
 
     Returns:
         True if sync was successful, False otherwise
@@ -1016,6 +1062,11 @@ def sync_progress_to_anilist(
         else:
             # Check current status and promote if needed
             entry = anilist_client.get_media_list_entry(anilist_id)
+            if only_advance:
+                if entry is None or entry.progress is None:
+                    return False
+                if entry.progress >= episode:
+                    return True
             if entry:
                 if entry.status == "PLANNING":
                     logger.info("Promoting anime %d from PLANNING to CURRENT", anilist_id)
@@ -1128,12 +1179,14 @@ def build_episode_sources(
     url_result: "EpisodePlaybackResult",
     *,
     include_source_context: bool = False,
+    defer_alternatives: bool = False,
 ) -> list[tuple[str, str, str | None]]:
     """Build ordered playback sources for an episode.
 
     Keeps any direct/fast-path URL as the first candidate, but still collects
     all remaining repository-backed sources so playback fallback can continue
-    when the first source fails.
+    when the first source fails. With defer_alternatives, pass the result's
+    resolve_candidate method to the player so page URLs are resolved on demand.
     """
     sources: list[tuple[str, str, str | None]] = []
     seen_sources: set[str] = set()
@@ -1165,6 +1218,11 @@ def build_episode_sources(
     for page_url, source_name in page_sources:
         if source_name in seen_sources:
             logger.debug("Skipping duplicate source already queued: %s", source_name)
+            continue
+
+        if defer_alternatives:
+            sources.append((page_url, source_name, page_url))
+            seen_sources.add(source_name)
             continue
 
         logger.debug("Extracting video URL from %s page: %s...", source_name, page_url[:80])

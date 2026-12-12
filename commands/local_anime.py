@@ -12,10 +12,6 @@ from pathlib import Path
 from commands._shared import build_nav_options, is_next, is_prev, is_replay
 from models.config import get_data_path
 from services.anime.local_anime_service import LocalAnimeService
-from services.anilist.anilist_service import (
-    get_anilist_id_from_title,
-    get_anilist_id_with_interactive_fallback,
-)
 from utils.logging import get_logger
 from ui.components import menu_navigate
 from utils.video_player import VideoPlayer
@@ -44,6 +40,11 @@ def _extract_selected_title(selection: str) -> str:
 
 def _discover_anilist_id(selected_title: str) -> int | None:
     """Discover AniList ID for local anime title."""
+    from services.anilist.anilist_service import (
+        get_anilist_id_from_title,
+        get_anilist_id_with_interactive_fallback,
+    )
+
     anilist_id = None
     try:
         # Check if this is first watched episode (non-interactive load of history)

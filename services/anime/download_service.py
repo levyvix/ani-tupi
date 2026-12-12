@@ -113,7 +113,7 @@ class AnimeDownloadService:
         max_attempts: int = 3,
         request_timeout_seconds: float | None = None,
         catalog_episode_number: int | None = None,
-        progress_position: int = 0,
+        progress_position: int | None = 0,
     ) -> DownloadResult:
         """Download episodes, optionally using a strict linked source context.
 
@@ -121,7 +121,10 @@ class AnimeDownloadService:
         optional identity and ``strict`` mode are used by non-interactive
         callers and never change the legacy call signature or URL policy.
         """
-        with catalog_lock(self.db_path):
+        # Protect the destination (including partial files) across processes.
+        # Other anime can transfer while the shared catalog remains available.
+        destination = stable_anime_directory(self.download_dir, anime_title, anilist_id)
+        with catalog_lock(destination):
             return self._download_episodes(
                 anime_title,
                 range_input,
@@ -159,7 +162,7 @@ class AnimeDownloadService:
         max_attempts: int,
         request_timeout_seconds: float | None,
         catalog_episode_number: int | None,
-        progress_position: int,
+        progress_position: int | None,
     ) -> DownloadResult:
         """Download episodes for an anime.
 
@@ -237,10 +240,6 @@ class AnimeDownloadService:
                     storage_episode_number=ep_num,
                 )
                 already_valid = reconciled is not None
-                if reconciled is not None:
-                    # Keep the local snapshot in sync with the catalog write so
-                    # the final save below does not erase the reconciled entry.
-                    history.episodes[reconciled.episode_number] = reconciled
             if settings.anime_download.skip_already_downloaded and already_valid:
                 skipped.append(ep_num)
             else:
@@ -275,7 +274,7 @@ class AnimeDownloadService:
                 progress_position=progress_position,
             )
 
-        # Update history
+        updates: dict[int, DownloadedEpisode] = {}
         for ep_num in to_download:
             if ep_num not in failed and ep_num not in corrupted:
                 file_path = anime_dir / f"{ep_num}.{settings.anime_download.video_format}"
@@ -283,7 +282,7 @@ class AnimeDownloadService:
                     file_size_mb = file_path.stat().st_size / (1024 * 1024)
                     url_info = episode_urls.get(ep_num)
                     catalog_ep_num = catalog_episode_number or ep_num
-                    history.episodes[ep_num] = DownloadedEpisode(
+                    updates[catalog_ep_num] = DownloadedEpisode(
                         episode_number=catalog_ep_num,
                         file_path=file_path,
                         file_size_mb=file_size_mb,
@@ -294,26 +293,30 @@ class AnimeDownloadService:
                         variant=variant,
                         episode_url=url_info[0] if url_info else None,
                     )
-                    if catalog_ep_num != ep_num:
-                        history.episodes[catalog_ep_num] = history.episodes.pop(ep_num)
 
         # Mark corrupted episodes
         for ep_num in corrupted:
             catalog_ep_num = catalog_episode_number or ep_num
-            history.episodes[ep_num] = DownloadedEpisode(
+            updates[catalog_ep_num] = DownloadedEpisode(
                 episode_number=catalog_ep_num,
                 file_path=anime_dir / f"{ep_num}.{settings.anime_download.video_format}",
                 file_size_mb=0.0,
                 source="unknown",
                 status="corrupted",
             )
-            if catalog_ep_num != ep_num:
-                history.episodes[catalog_ep_num] = history.episodes.pop(ep_num)
 
-        # Update database
-        history.total_size_mb = sum(ep.file_size_mb for ep in history.episodes.values())
-        db.anime[key] = history
-        self._save_database_unlocked(db)
+        # Never write the pre-transfer snapshot over concurrent changes.
+        if updates:
+            with catalog_lock(self.db_path):
+                latest = self._load_database()
+                latest_key = history_key(latest, anime_title, anilist_id)
+                current = latest.anime.get(latest_key) or AnimeDownloadHistory(
+                    anime_title=anime_title, anilist_id=anilist_id, season=season, variant=variant
+                )
+                current.episodes.update(updates)
+                current.total_size_mb = sum(ep.file_size_mb for ep in current.episodes.values())
+                latest.anime[latest_key] = current
+                self._save_database_unlocked(latest)
 
         # Build summary
         summary = self._build_summary(successful, len(to_download), failed, corrupted, skipped)
@@ -427,7 +430,7 @@ class AnimeDownloadService:
         referrer: str | None = None,
         max_attempts: int = 3,
         request_timeout_seconds: float | None = None,
-        progress_position: int = 0,
+        progress_position: int | None = 0,
     ) -> tuple[int, list[int], list[int]]:
         """Download episodes with intelligent retry queue and TQDM progress.
 
@@ -529,7 +532,7 @@ class AnimeDownloadService:
 
         # Launch worker threads
         threads = []
-        for _ in range(self.max_parallel):
+        for _ in range(min(self.max_parallel, len(episodes))):
             thread = threading.Thread(target=worker, daemon=False)
             thread.start()
             threads.append(thread)

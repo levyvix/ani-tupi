@@ -4,7 +4,8 @@ import re
 from collections import defaultdict
 from threading import Lock, Thread
 
-from models.config import settings
+from services.repository.episode_cache import fetch_episode_batches
+from services.repository.source_priority import order_sources, record_source_failure
 from models.anime import EpisodeData
 from utils.logging import get_logger
 
@@ -258,25 +259,8 @@ class EpisodeRepository:
         Returns:
             Tuple of (episode_url, source_name) or None if not found
         """
-        # Validate episode_num
-        if episode_num < 1:
-            return None
-
-        # Get available sources for this episode with their priorities
-        available_sources = []
-        for urls, source in self.anime_episodes_urls[anime]:
-            if len(urls) >= episode_num:
-                available_sources.append((urls[episode_num - 1], source))
-
-        if not available_sources:
-            return None
-
-        # Get appropriate priority order based on anime type
-        priority_order = settings.plugins.priority_order
-        sorted_sources = sort_by_priority(available_sources, priority_order, source_index=1)
-
-        # Return the highest priority source
-        return sorted_sources[0] if sorted_sources else None
+        sources = self.get_all_episode_sources(anime, episode_num)
+        return sources[0] if sources else None
 
     def get_all_episode_sources(self, anime: str, episode_num: int) -> list[tuple[str, str]]:
         """Get all available sources for an episode, sorted by priority.
@@ -299,14 +283,7 @@ class EpisodeRepository:
             if len(urls) >= episode_num:
                 available_sources.append((urls[episode_num - 1], source))
 
-        if not available_sources:
-            return []
-
-        # Sort by priority order
-        priority_order = settings.plugins.priority_order
-        sorted_sources = sort_by_priority(available_sources, priority_order, source_index=1)
-
-        return sorted_sources
+        return order_sources(available_sources, anime)
 
     def save_episode_state(self, anime: str) -> dict:
         """Save the current episode state for an anime.
@@ -385,32 +362,9 @@ class EpisodeRepository:
         Returns:
             Tuple of (episode_number, url) or None if no more episodes
         """
-        if from_episode < 1:
-            from_episode = 1
-
-        # Find available episodes after from_episode
-        available_sources = []
-        for urls, source in self.anime_episodes_urls.get(anime, []):
-            # from_episode is 1-based (e.g., episode 5 → from_episode=5).
-            # urls is 0-based, so the *next* episode lives at urls[from_episode]:
-            #   episode 1 → urls[0], episode 2 → urls[1], …, next → urls[from_episode]
-            # The boundary check (len(urls) > from_episode) confirms that index exists.
-            if len(urls) > from_episode:
-                available_sources.append((urls[from_episode], source))
-
-        if not available_sources:
-            return None
-
-        # Get appropriate priority order based on anime type
-        priority_order = settings.plugins.priority_order
-        sorted_sources = sort_by_priority(available_sources, priority_order, source_index=1)
-
-        # Return the highest priority source's next episode
-        if sorted_sources:
-            best_url = sorted_sources[0][0]
-            return (from_episode + 1, best_url)
-
-        return None
+        next_episode = max(1, from_episode) + 1
+        source = self.get_episode_url_and_source(anime, next_episode)
+        return (next_episode, source[0]) if source else None
 
     def clear_episode_state(self, anime: str) -> None:
         """Clear episode state for a specific anime.
@@ -437,6 +391,7 @@ class EpisodeRepository:
         anime_to_urls: dict,
         source_filter: str | None = None,
         source_entries: list[tuple[str, str, dict]] | None = None,
+        anilist_id: int | None = None,
     ) -> None:
         """Search for episodes from all sources or a specific source.
 
@@ -485,8 +440,12 @@ class EpisodeRepository:
                     episode_params: dict | None = params,
                 ) -> None:
                     try:
-                        batches = self.sources[source_name].search_episodes(
-                            anime, episode_url, episode_params
+                        batches = fetch_episode_batches(
+                            self.sources[source_name],
+                            anime,
+                            episode_url,
+                            episode_params,
+                            anilist_id,
                         )
                         for batch in batches or []:
                             self.add_episode_list(
@@ -497,6 +456,7 @@ class EpisodeRepository:
                                 batch.season,
                             )
                     except Exception as exc:
+                        record_source_failure(source_name)
                         with self._failure_lock:
                             self.last_search_failures[anime].append((source_name, str(exc)))
                         logger.warning(

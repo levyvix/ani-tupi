@@ -188,7 +188,7 @@ def test_aggregated_binding_merges_episodes_from_ordered_source_alternatives():
     ]
 
 
-def test_refreshes_saved_title_search_before_fetching_source_episodes():
+def test_refreshes_title_only_when_saved_page_lacks_aired_episodes():
     calls = []
 
     class Plugin:
@@ -197,6 +197,8 @@ def test_refreshes_saved_title_search_before_fetching_source_episodes():
 
         def search_episodes(self, title, url, params):
             calls.append(self.source)
+            if url == "https://example.test/anime":
+                return []
             return [
                 ScrapedEpisodes(
                     titles=["Episode 5"],
@@ -236,6 +238,6 @@ def test_refreshes_saved_title_search_before_fetching_source_episodes():
     selection = service.select_for_entry(_entry(progress=4))
 
     assert [episode.source for episode in selection.episodes] == ["source-a"]
-    assert calls == ["source-a", "source-b"]
+    assert calls == ["source-a", "source-a", "source-b"]
     assert saved[0][0] == 7
     assert [item.source for item in saved[0][1].alternatives] == ["source-b"]
