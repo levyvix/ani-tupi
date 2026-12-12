@@ -83,6 +83,7 @@ jobs:
             --jq '[.[] | select(.user.login == "levy-reviewer-bot[bot]")] | last | .state')
           [ "$LAST" = "APPROVED" ] || { echo "último review: $LAST"; exit 0; }
 
+          gh pr ready "$PR" --repo "$REPO" || true
           gh pr merge "$PR" --repo "$REPO" --squash --delete-branch
           gh pr edit "$PR" --repo "$REPO" --add-label bot:merged || true
 
