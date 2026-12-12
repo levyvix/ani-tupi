@@ -1,6 +1,6 @@
 [project]
 name = "ani-tupi"
-version = "2.26.2"
+version = "2.27.0"
 description = "Assista anime e leia mangá direto do terminal sem anúncios"
 readme = "README.md"
 requires-python = ">=3.12"
