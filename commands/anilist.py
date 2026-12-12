@@ -75,6 +75,11 @@ def _handle_anilist_download(anime_title: str, total_episodes: int | None) -> No
             return (result.player_url, result.source or "unknown")
         return None
 
+    def get_episode_candidates(episode_num: int):
+        from services.anime.playback_service import get_episode_player_candidates
+
+        return get_episode_player_candidates(anime_title, episode_num)
+
     ensure_anime_sources()
     service = AnimeDownloadService()
     try:
@@ -84,6 +89,7 @@ def _handle_anilist_download(anime_title: str, total_episodes: int | None) -> No
                 range_input=range_input,
                 total_episodes=total_episodes,
                 get_episode_url=get_episode_url,
+                get_episode_url_candidates=get_episode_candidates,
             )
     except RangeParseError as e:
         show_error(f"Intervalo inválido: {e}")

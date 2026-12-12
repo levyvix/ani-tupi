@@ -63,6 +63,7 @@ class DownloadTask:
     episode_number: int
     attempts: int = 0
     max_attempts: int = 3
+    candidate_index: int = 0
 
     def can_retry(self) -> bool:
         """Check if task can be retried."""
@@ -102,6 +103,7 @@ class AnimeDownloadService:
         total_episodes: int,
         get_episode_url: Callable[[int], tuple[str, str] | None],
         *,
+        get_episode_url_candidates: Callable[[int], list[tuple[str, str]]] | None = None,
         anilist_id: int | None = None,
         season: int | None = 1,
         source: str | None = None,
@@ -120,6 +122,10 @@ class AnimeDownloadService:
         Existing callers keep the title-indexed, interactive behavior.  The
         optional identity and ``strict`` mode are used by non-interactive
         callers and never change the legacy call signature or URL policy.
+
+        ``get_episode_url_candidates`` is consulted lazily after the current
+        URL exhausts its retries, allowing the downloader to move to another
+        source instead of failing the episode outright.
         """
         # Protect the destination (including partial files) across processes.
         # Other anime can transfer while the shared catalog remains available.
@@ -130,6 +136,7 @@ class AnimeDownloadService:
                 range_input,
                 total_episodes,
                 get_episode_url,
+                get_episode_url_candidates=get_episode_url_candidates,
                 anilist_id=anilist_id,
                 season=season,
                 source=source,
@@ -151,6 +158,7 @@ class AnimeDownloadService:
         total_episodes: int,
         get_episode_url: Callable[[int], tuple[str, str] | None],
         *,
+        get_episode_url_candidates: Callable[[int], list[tuple[str, str]]] | None,
         anilist_id: int | None,
         season: int | None,
         source: str | None,
@@ -266,6 +274,7 @@ class AnimeDownloadService:
                 anime_dir,
                 to_download,
                 episode_urls,
+                get_episode_url_candidates=get_episode_url_candidates,
                 silent=silent,
                 headers=headers,
                 referrer=referrer,
@@ -425,6 +434,7 @@ class AnimeDownloadService:
         episodes: list[int],
         episode_urls: dict[int, tuple[str, str] | None],
         *,
+        get_episode_url_candidates: Callable[[int], list[tuple[str, str]]] | None = None,
         silent: bool = False,
         headers: dict[str, str] | None = None,
         referrer: str | None = None,
@@ -434,20 +444,66 @@ class AnimeDownloadService:
     ) -> tuple[int, list[int], list[int]]:
         """Download episodes with intelligent retry queue and TQDM progress.
 
+        The prefetched URL is retried up to ``max_attempts`` times. When it is
+        exhausted, ``get_episode_url_candidates`` is consulted for the next
+        source and that candidate gets its own retry budget.
+
         Args:
             anime_title: Anime title for logging
             anime_dir: Directory to save episodes
             episodes: List of episode numbers to download
             episode_urls: Pre-fetched URLs for episodes
+            get_episode_url_candidates: Lazy provider of additional URL/source
+                candidates for an episode
 
         Returns:
             Tuple of (successful_count, failed_list, corrupted_list)
         """
-        # Initialize download queue
+        # Initialize download queue. A missing prefetched URL starts at -1 so
+        # candidate discovery can offer the first alternative.
         download_queue = deque(
-            [DownloadTask(ep_num, max_attempts=max_attempts) for ep_num in episodes]
+            [
+                DownloadTask(
+                    ep_num,
+                    max_attempts=max_attempts,
+                    candidate_index=0 if episode_urls.get(ep_num) else -1,
+                )
+                for ep_num in episodes
+            ]
         )
         queue_lock = threading.Lock()
+
+        # Discovered candidates stay cached per episode. Discovery is
+        # serialized to avoid exhausting the scraper/browser pool.
+        candidates: dict[int, list[tuple[str, str]]] = {
+            ep_num: ([info] if info else []) for ep_num, info in episode_urls.items()
+        }
+        candidates_loaded: set[int] = set()
+        candidate_lock = threading.Lock()
+
+        def advance_candidate(
+            ep_num: int, current_index: int
+        ) -> tuple[int, tuple[str, str]] | None:
+            """Return the next untried candidate, discovering it on first use."""
+            with candidate_lock:
+                if get_episode_url_candidates is not None and ep_num not in candidates_loaded:
+                    candidates_loaded.add(ep_num)
+                    try:
+                        discovered = get_episode_url_candidates(ep_num) or []
+                    except Exception as exc:
+                        logger.debug(f"Candidate discovery failed for episode {ep_num}: {exc}")
+                        discovered = []
+                    known = set(candidates.setdefault(ep_num, []))
+                    for candidate in discovered:
+                        if candidate and candidate not in known:
+                            candidates[ep_num].append(candidate)
+                            known.add(candidate)
+
+                options = candidates.get(ep_num, [])
+                next_index = current_index + 1
+                if next_index < len(options):
+                    return next_index, options[next_index]
+                return None
 
         successful = 0
         failed = []
@@ -511,24 +567,39 @@ class AnimeDownloadService:
                             pbar.set_postfix({"✓": successful, "⚠️": len(corrupted)})
 
                     else:
-                        # Download failed
-                        if task.can_retry():
-                            # Re-add to end of queue for retry
+                        # Retry the same URL before moving to another source,
+                        # unless the prefetched URL was already absent.
+                        if url_info is not None and task.can_retry():
                             with queue_lock:
                                 download_queue.append(task)
                             logger.debug(
                                 f"Episode {ep_num} re-added to queue "
                                 f"(attempt {task.attempts}/{task.max_attempts})"
                             )
-                        else:
-                            # Max retries exceeded
-                            failed.append(ep_num)
-                            if pbar:
-                                pbar.update(1)
-                                pbar.set_postfix({"✓": successful, "❌": len(failed)})
-                            logger.error(
-                                f"Episode {ep_num} failed after {task.max_attempts} attempts"
+                            continue
+
+                        advanced = advance_candidate(ep_num, task.candidate_index)
+                        if advanced is not None:
+                            task.candidate_index, next_info = advanced
+                            episode_urls[ep_num] = next_info
+                            task.attempts = 0
+                            with queue_lock:
+                                download_queue.append(task)
+                            logger.debug(
+                                f"Episode {ep_num} failed on current source; "
+                                f"trying candidate {next_info[1]}"
                             )
+                            continue
+
+                        # All candidates exhausted
+                        failed.append(ep_num)
+                        if pbar:
+                            pbar.update(1)
+                            pbar.set_postfix({"✓": successful, "❌": len(failed)})
+                        logger.error(
+                            f"Episode {ep_num} failed on all "
+                            f"{len(candidates.get(ep_num, []))} candidate(s)"
+                        )
 
         # Launch worker threads
         threads = []

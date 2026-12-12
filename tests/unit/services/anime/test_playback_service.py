@@ -909,3 +909,25 @@ class TestEdgeCases:
 
         # Verify clamped to first episode
         assert new_ctx.episode_idx == 0
+
+
+def test_get_episode_player_candidates_orders_and_deduplicates():
+    """Candidates keep source priority and skip duplicate player URLs."""
+    from services.anime import playback_service
+
+    class Repo:
+        def get_all_episode_sources(self, _anime, _episode):
+            return [("https://a.example/ep1", "source-a"), ("https://b.example/ep1", "source-b")]
+
+        def search_player_from_page(self, page_url, source):
+            if source == "source-a":
+                return ["https://cdn.example/shared.mp4"]
+            return ["https://cdn.example/shared.mp4", f"{page_url}/player.mp4"]
+
+    with patch.object(playback_service, "rep", Repo()):
+        candidates = playback_service.get_episode_player_candidates("Anime", 1)
+
+    assert candidates == [
+        ("https://cdn.example/shared.mp4", "source-a"),
+        ("https://b.example/ep1/player.mp4", "source-b"),
+    ]
