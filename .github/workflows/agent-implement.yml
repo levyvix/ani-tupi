@@ -1,0 +1,135 @@
+name: agent-implement
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Número da issue a implementar"
+        required: true
+
+concurrency:
+  group: agent-issue-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ISSUE: ${{ github.event.issue.number || inputs.issue }}
+  MODEL: opencode-go/deepseek-v4.1-flash
+
+jobs:
+  implement:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'bot:ready' &&
+       contains(fromJSON('["levyvix"]'), github.event.sender.login))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Gerar token do App implementer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv e opencode
+        run: |
+          set -euo pipefail
+          pip install uv
+          npm install -g @opencode/cli@2.5.1
+
+      - name: Reivindicar issue
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh issue edit "$ISSUE" --add-label bot:working --remove-label bot:ready
+          gh issue comment "$ISSUE" --body "🤖 Implementer começou (run ${{ github.run_id }})."
+
+      - name: Implementar
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          gh issue view "$ISSUE" --json title,body,comments > /tmp/issue.json
+          PROMPT=$(cat <<EOF
+          Você é o implementador automático do repositório ani-tupi.
+
+          Leia e siga o AGENTS.md do repositório. Regras obrigatórias:
+          - implemente SOMENTE o que a issue pede; não refatore de forma ampla
+          - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
+          - não rode git commit, git push nem gh pr create; o workflow cuida disso
+          - rode os testes relevantes (uv run --locked pytest) e o ruff
+          - se a issue for ambígua ou impossível, não invente: explique o bloqueio
+
+          Issue #$ISSUE:
+          $(jq -r '"Título: \(.title)\n\n\(.body)"' /tmp/issue.json)
+          EOF
+          )
+          opencode run --auto --archived -m "$MODEL" "$PROMPT"
+
+      - name: Guard de paths
+        run: |
+          set -euo pipefail
+          git add -A
+          git diff --cached --name-only > /tmp/changed.txt
+          if [ ! -s /tmp/changed.txt ]; then
+            echo "::error::O agente não alterou nenhum arquivo."
+            exit 1
+          fi
+          echo "Arquivos alterados:"; cat /tmp/changed.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Arquivos proibidos tocados: $FORBIDDEN"
+            exit 1
+          fi
+
+      - name: Commit, push e PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          BRANCH="bot/issue-$ISSUE"
+          git config user.name "levy-implementer-bot[bot]"
+          git config user.email "6186042+levy-implementer-bot[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -m "feat: implementa issue #$ISSUE"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+          TITLE=$(jq -r .title /tmp/issue.json)
+          cat > /tmp/pr-body.md <<EOF
+          Implementa #$ISSUE.
+
+          **Título da issue:** $TITLE
+
+          Gerado por \`levy-implementer-bot\` (run ${{ github.run_id }}).
+          EOF
+          gh pr create --draft --base master --head "$BRANCH" \
+            --title "feat: issue #$ISSUE — $TITLE" \
+            --body-file /tmp/pr-body.md
+          gh issue edit "$ISSUE" --add-label bot:pr --remove-label bot:working
+
+      - name: Escalar falha
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh issue comment "$ISSUE" --body "🤖 Implementer falhou na run ${{ github.run_id }}. Ver: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+          gh issue edit "$ISSUE" --add-label bot:blocked --remove-label bot:working || true
