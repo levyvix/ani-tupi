@@ -1,0 +1,122 @@
+name: agent-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+concurrency:
+  group: agent-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PR: ${{ github.event.pull_request.number }}
+  MODEL: opencode-go/deepseek-v4.1-flash
+
+jobs:
+  review:
+    # só PRs abertos pelo implementer
+    if: startsWith(github.event.pull_request.head.ref, 'bot/issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Gerar token do App reviewer
+        id: rev
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.REVIEWER_APP_ID }}
+          private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
+
+      - name: Checkout do PR
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv e opencode
+        run: |
+          set -euo pipefail
+          pip install uv
+          npm install -g @opencode/cli@2.5.1
+
+      - name: Guard de paths
+        env:
+          GH_TOKEN: ${{ steps.rev.outputs.token }}
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git diff --name-only "$BASE"...HEAD > /tmp/changed.txt
+          echo "Arquivos do PR:"; cat /tmp/changed.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::PR toca arquivos proibidos: $FORBIDDEN"
+            exit 1
+          fi
+
+      - name: Revisar
+        env:
+          GH_TOKEN: ${{ steps.rev.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git diff "$BASE"...HEAD > /tmp/pr.diff
+          head -2000 /tmp/pr.diff > /tmp/pr.diff.trim
+          TITLE=$(gh pr view "$PR" --json title --jq .title)
+
+          PROMPT=$(cat <<EOF
+          Você é o revisor automático do repositório ani-tupi. NÃO altere arquivos,
+          NÃO commite, NÃO faça push. Apenas leia o diff e emita um veredito.
+
+          Critérios: segue o AGENTS.md? implementa exatamente o que o PR propõe?
+          há bug, regressão, teste faltando, código morto, segredo, mudança fora de escopo?
+
+          PR #$PR: $TITLE
+
+          Diff:
+          $(cat /tmp/pr.diff.trim)
+
+          Escreva o arquivo review-verdict.json no diretório atual com EXATAMENTE:
+          {"verdict":"APPROVE"|"REQUEST_CHANGES","summary":"markdown curto com as ressalvas"}
+          Use APPROVE só se não houver nenhuma ressalva relevante.
+          EOF
+          )
+          opencode run --auto --archived -m "$MODEL" "$PROMPT"
+
+      - name: Publicar review
+        env:
+          GH_TOKEN: ${{ steps.rev.outputs.token }}
+        run: |
+          set -euo pipefail
+          if ! jq -e . review-verdict.json >/dev/null 2>&1; then
+            echo "::error::veredito ausente ou inválido — falha fechada"
+            gh pr review "$PR" --request-changes --body "🤖 Não consegui produzir um veredito válido. Revisão humana necessária." || true
+            gh pr edit "$PR" --add-label bot:blocked || true
+            exit 1
+          fi
+          VERDICT=$(jq -r .verdict review-verdict.json)
+          jq -r .summary review-verdict.json > /tmp/review-body.md
+          case "$VERDICT" in
+            APPROVE)
+              gh pr review "$PR" --approve --body-file /tmp/review-body.md
+              gh pr edit "$PR" --add-label bot:approved --remove-label bot:changes || true
+              ;;
+            REQUEST_CHANGES)
+              gh pr review "$PR" --request-changes --body-file /tmp/review-body.md
+              gh pr edit "$PR" --add-label bot:changes --remove-label bot:approved || true
+              ;;
+            *)
+              echo "::error::verdict inválido: $VERDICT"
+              gh pr edit "$PR" --add-label bot:blocked || true
+              exit 1
+              ;;
+          esac
