@@ -236,17 +236,52 @@ class LocalAnimeService:
                 "episode_numbers": [],
             }
 
+    def _history_key_for(
+        self,
+        database: AnimeDownloadDatabase,
+        anime_title: str,
+        anilist_id: int | None,
+        episode_number: int | None = None,
+    ) -> str:
+        """Resolve the stored title key, falling back to the AniList identity.
+
+        Callers such as the post-playback cleanup may only know the search or
+        display title, which can differ from the title used when the episode
+        was downloaded (for example after switching the preferred language).
+        The AniList ID is authoritative, so use it when the supplied title is
+        not present in the catalog. When multiple keys share the identity,
+        prefer the one that actually holds the episode.
+        """
+        key = history_key(database, anime_title, anilist_id)
+        if anilist_id is None or key in database.anime or anime_title in database.anime:
+            return key
+        matches = [
+            (candidate_key, history)
+            for candidate_key, history in database.anime.items()
+            if history.anilist_id == anilist_id
+        ]
+        for candidate_key, history in matches:
+            if episode_number is not None and episode_number in history.episodes:
+                return candidate_key
+        return matches[0][0] if matches else key
+
     @contextmanager
-    def _locked_anime(self, title: str, anilist_id: int | None = None):
+    def _locked_anime(
+        self,
+        title: str,
+        anilist_id: int | None = None,
+        episode_number: int | None = None,
+    ):
         """Take destination then catalog locks in the same order as transfers."""
         snapshot = self._load_database()
-        previous = snapshot.anime.get(history_key(snapshot, title, anilist_id))
+        key = self._history_key_for(snapshot, title, anilist_id, episode_number)
+        previous = snapshot.anime.get(key)
         identity = previous.anilist_id if previous else anilist_id
         directory = stable_anime_directory(self.download_dir, title, identity)
         with catalog_lock(directory), catalog_lock(self.db_path):
             # Recheck identity after waiting, as the title key may have changed.
             db = self._load_database()
-            key = history_key(db, title, anilist_id)
+            key = self._history_key_for(db, title, anilist_id, episode_number)
             current = db.anime.get(key)
             if (current.anilist_id if current else None) != identity:
                 yield None
@@ -273,7 +308,7 @@ class LocalAnimeService:
         safe_title = Path(anime_title).name
         if not safe_title or safe_title != anime_title:
             raise ValueError("Título de anime inválido")
-        with self._locked_anime(safe_title, anilist_id) as locked:
+        with self._locked_anime(safe_title, anilist_id, episode_num) as locked:
             if locked is None:
                 return False
             db, key, anime_dir = locked

@@ -362,6 +362,31 @@ class TestDeleteEpisode:
         assert not svc.delete_episode("Example", 1, anilist_id=42)
         assert by_title.exists() and by_id.exists()
 
+    def test_deletes_by_identity_when_title_differs(self, svc):
+        anime_dir = svc.download_dir / "anilist-42"
+        ep_file = _add_episode_file(anime_dir, 11)
+
+        db = AnimeDownloadDatabase()
+        db.anime["Romaji Title Dublado"] = AnimeDownloadHistory(
+            anime_title="Romaji Title Dublado",
+            anilist_id=42,
+            episodes={},
+            total_size_mb=0.0,
+        )
+        db.anime["Romaji Title"] = AnimeDownloadHistory(
+            anime_title="Romaji Title",
+            anilist_id=42,
+            episodes={11: _make_episode_record(11, ep_file)},
+            total_size_mb=100.0,
+        )
+        _write_db(svc.db_path, db)
+
+        assert svc.delete_episode("English Title", 11, anilist_id=42) is True
+        assert not ep_file.exists()
+        loaded = svc._load_database()
+        history = loaded.anime.get("Romaji Title")
+        assert history is None or 11 not in history.episodes
+
     def test_returns_false_when_anime_dir_missing(self, svc):
         result = svc.delete_episode("NoSuchAnime", 1)
         assert result is False

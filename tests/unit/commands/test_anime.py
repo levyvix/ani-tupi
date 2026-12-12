@@ -1,8 +1,12 @@
 """Unit tests for anime command menu layering helpers."""
 
 import importlib
+import json
+from datetime import datetime
 from unittest.mock import patch
 from types import SimpleNamespace
+
+from models.models import AnimeDownloadDatabase, AnimeDownloadHistory, DownloadedEpisode
 
 
 def _make_ctx(episode_idx: int = 1, total: int = 3):
@@ -116,3 +120,75 @@ def test_build_episode_sources_keeps_fast_path_and_fallback_sources():
         ("https://anitube.cdn/ep8.m3u8", "anitube", "https://anitube.example/ep8"),
     ]
     assert mock_extract.call_count == 2
+
+
+def test_local_episode_is_deleted_immediately_after_confirmation(monkeypatch, tmp_path):
+    """Confirmation must remove the local file before AniList sync, even offline."""
+    anime_cmd = importlib.import_module("commands.anime")
+    ui = importlib.import_module("ui.components")
+    playback = importlib.import_module("services.anime.playback_service")
+    local_module = importlib.import_module("services.anime.local_anime_service")
+    history_module = importlib.import_module("services.core.history_service")
+    offline_module = importlib.import_module("services.anime.offline_sync_service")
+    from utils.persistence import JSONStore
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    download_dir = tmp_path / "downloads"
+    download_dir.mkdir()
+    anime_dir = download_dir / "anilist-42"
+    anime_dir.mkdir()
+    ep_file = anime_dir / "11.mkv"
+    ep_file.write_bytes(b"x" * (1024 * 1024))
+
+    db = AnimeDownloadDatabase()
+    db.anime["Romaji Title"] = AnimeDownloadHistory(
+        anime_title="Romaji Title",
+        anilist_id=42,
+        episodes={
+            11: DownloadedEpisode(
+                episode_number=11,
+                file_path=ep_file,
+                file_size_mb=1.0,
+                source="local",
+                downloaded_at=datetime.now(),
+                status="success",
+            )
+        },
+        total_size_mb=1.0,
+    )
+    (state_dir / "anime_downloads.json").write_text(
+        json.dumps(db.model_dump(mode="json"), default=str)
+    )
+
+    monkeypatch.setattr(local_module, "get_data_path", lambda: state_dir)
+    monkeypatch.setattr(local_module.settings.anime_download, "download_directory", download_dir)
+    monkeypatch.setattr(history_module, "_history_store", JSONStore(state_dir / "history.json"))
+    monkeypatch.setattr(ui, "menu_navigate", lambda *args, **kwargs: "✅ Sim, assisti até o final")
+    monkeypatch.setattr(ui, "show_info", lambda *args, **kwargs: None)
+
+    queued = []
+    monkeypatch.setattr(offline_module, "add_to_queue", lambda **kwargs: queued.append(kwargs))
+
+    file_existed_at_sync = []
+
+    def fake_sync(*args, **kwargs):
+        file_existed_at_sync.append(ep_file.exists())
+        return False
+
+    monkeypatch.setattr(playback, "sync_progress_to_anilist", fake_sync)
+
+    confirmed = anime_cmd.handle_post_playback_confirmation(
+        "English Title",
+        11,
+        12,
+        42,
+        "local",
+        is_local=True,
+        file_path=ep_file,
+    )
+
+    assert confirmed is True
+    assert file_existed_at_sync == [False]
+    assert not ep_file.exists()
+    assert queued and queued[0]["is_local"] is True
