@@ -53,17 +53,17 @@ jobs:
           API="repos/$REPO"
           PR="${{ inputs.pr || github.event.pull_request.number }}"
 
-          STATE=$(gh pr view "$PR" --json state --jq .state)
+          STATE=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
           [ "$STATE" = "OPEN" ] || { echo "PR está $STATE"; exit 0; }
 
-          HEAD=$(gh pr view "$PR" --json headRefName --jq .headRefName)
+          HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
           case "$HEAD" in bot/issue-*) ;; *) echo "PR não é do bot"; exit 0 ;; esac
 
-          LABELS=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join(",")')
+          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '[.labels[].name] | join(",")')
           echo "PR #$PR head=$HEAD labels=$LABELS"
           echo "$LABELS" | grep -q 'bot:approved' || { echo "sem bot:approved"; exit 0; }
 
-          SHA=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
+          SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
           PENDING=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
             --jq '[.check_runs[] | select(.name != "review") | select(.status != "completed")] | length')
           FAILED=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
@@ -74,8 +74,8 @@ jobs:
           [ "$TOTAL" -gt 0 ] || { echo "sem checks; aguardo"; exit 0; }
           if [ "$PENDING" -gt 0 ]; then echo "checks pendentes; aguardo o próximo evento"; exit 0; fi
           if [ "$FAILED" -gt 0 ]; then
-            gh pr comment "$PR" --body "🤖 Há checks falhando. Não vou mergear."
-            gh pr edit "$PR" --add-label bot:blocked || true
+            gh pr comment "$PR" --repo "$REPO" --body "🤖 Há checks falhando. Não vou mergear."
+            gh pr edit "$PR" --repo "$REPO" --add-label bot:blocked || true
             exit 0
           fi
 
@@ -83,9 +83,9 @@ jobs:
             --jq '[.[] | select(.user.login == "levy-reviewer-bot[bot]")] | last | .state')
           [ "$LAST" = "APPROVED" ] || { echo "último review: $LAST"; exit 0; }
 
-          gh pr merge "$PR" --squash --delete-branch
-          gh pr edit "$PR" --add-label bot:merged || true
+          gh pr merge "$PR" --repo "$REPO" --squash --delete-branch
+          gh pr edit "$PR" --repo "$REPO" --add-label bot:merged || true
 
           ISSUE=$(echo "$HEAD" | sed -E 's#^bot/issue-##')
-          gh issue close "$ISSUE" --reason completed \
+          gh issue close "$ISSUE" --repo "$REPO" --reason completed \
             --comment "Concluída pelo loop automático no PR #$PR." 2>/dev/null || true
