@@ -5,6 +5,11 @@ on:
     types: [submitted]
   pull_request:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Número do PR a avaliar/mergear"
+        required: true
 
 concurrency:
   group: agent-merge-${{ github.event.pull_request.number }}
@@ -46,7 +51,7 @@ jobs:
           set -euo pipefail
           REPO="${{ github.repository }}"
           API="repos/$REPO"
-          PR="${{ github.event.pull_request.number }}"
+          PR="${{ inputs.pr || github.event.pull_request.number }}"
 
           STATE=$(gh pr view "$PR" --json state --jq .state)
           [ "$STATE" = "OPEN" ] || { echo "PR está $STATE"; exit 0; }
