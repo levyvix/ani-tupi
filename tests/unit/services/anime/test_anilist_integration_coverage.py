@@ -1854,7 +1854,7 @@ class TestRunPlaybackLoopBranches:
         local_service = MagicMock()
         local_service.find_episode.return_value = object()
         local_service.path_for_record.return_value = Path("/tmp/anime-episode.mkv")
-        local_service.delete_episode.return_value = True
+        local_service.delete_after_watch.return_value = [1]
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
         monkeypatch.setattr(mod.settings.offline_sync, "delete_after_watch", True)
         monkeypatch.setattr(
@@ -1867,14 +1867,16 @@ class TestRunPlaybackLoopBranches:
 
         mod._run_playback_loop("Anime", "src", "Display", 0, ep_list, 42, None, _make_args())
 
-        local_service.delete_episode.assert_called_once_with("Anime", 1, anilist_id=42)
+        local_service.delete_after_watch.assert_called_once_with(
+            "Anime", 1, anilist_id=42, delete_watched=True, delete_older=True
+        )
 
     def test_auto_next_local_episode_is_deleted(self, monkeypatch):
         mod, _ep_list, _rep, _ui = self._setup(monkeypatch)
         local_service = MagicMock()
         local_service.find_episode.return_value = object()
         local_service.path_for_record.return_value = Path("/tmp/anime-episode.mkv")
-        local_service.delete_episode.return_value = True
+        local_service.delete_after_watch.return_value = [1]
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
         monkeypatch.setattr(mod.settings.offline_sync, "delete_after_watch", True)
         monkeypatch.setattr(
@@ -1886,7 +1888,9 @@ class TestRunPlaybackLoopBranches:
 
         mod._run_playback_loop("Anime", "src", "Display", 0, [object()], 42, None, _make_args())
 
-        local_service.delete_episode.assert_called_once_with("Anime", 1, anilist_id=42)
+        local_service.delete_after_watch.assert_called_once_with(
+            "Anime", 1, anilist_id=42, delete_watched=True, delete_older=True
+        )
 
     def test_quit_action_updates_episode(self, monkeypatch):
         mod, ep_list, rep, ui = self._setup(monkeypatch)

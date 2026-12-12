@@ -340,6 +340,65 @@ class LocalAnimeService:
                 logger.info(f"Removed empty directory: {anime_dir}")
             return True
 
+    @staticmethod
+    def _video_episode_numbers(anime_dir: Path) -> list[int]:
+        """Return episode numbers that have a playable video file in *anime_dir*."""
+        video_extensions = (".mkv", ".mp4", ".avi", ".webm")
+        numbers = []
+        for file_path in anime_dir.iterdir():
+            if not file_path.is_file() or file_path.suffix.lower() not in video_extensions:
+                continue
+            try:
+                numbers.append(int(file_path.stem))
+            except ValueError:
+                continue
+        return sorted(numbers)
+
+    def delete_after_watch(
+        self,
+        anime_title: str,
+        episode_number: int,
+        *,
+        anilist_id: int | None = None,
+        delete_watched: bool = True,
+        delete_older: bool = True,
+    ) -> list[int]:
+        """Delete a watched episode and, when it is the newest one, older ones.
+
+        The watched episode only counts as newest while it is still the
+        highest-numbered video in the anime directory. Therefore older
+        episodes are only removed once the user has caught up with the latest
+        download; nothing newer than the watched episode is ever touched.
+
+        Returns:
+            Deleted episode numbers, sorted ascending.
+        """
+        safe_title = Path(anime_title).name
+        if not safe_title or safe_title != anime_title:
+            raise ValueError("Título de anime inválido")
+        with self._locked_anime(safe_title, anilist_id, episode_number) as locked:
+            if locked is None:
+                return []
+            _, _, anime_dir = locked
+            if not anime_dir.exists():
+                return []
+            numbers = self._video_episode_numbers(anime_dir)
+
+        if not numbers:
+            return []
+        watched_is_newest = episode_number == numbers[-1]
+        targets: set[int] = set()
+        if delete_watched and episode_number in numbers:
+            targets.add(episode_number)
+        if delete_older and watched_is_newest:
+            targets.update(number for number in numbers if number < episode_number)
+
+        deleted = []
+        for number in sorted(targets):
+            if self.delete_episode(safe_title, number, anilist_id=anilist_id):
+                deleted.append(number)
+        return deleted
+
     def delete_anime(self, anime_title: str) -> bool:
         """Delete all episodes of an anime.
 

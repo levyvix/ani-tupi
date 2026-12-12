@@ -453,6 +453,78 @@ class TestDeleteEpisode:
 
 
 # ---------------------------------------------------------------------------
+# delete_after_watch
+# ---------------------------------------------------------------------------
+class TestDeleteAfterWatch:
+    def test_newest_watched_deletes_older_episodes(self, svc):
+        anime_dir = svc.download_dir / "Naruto"
+        files = {number: _add_episode_file(anime_dir, number) for number in (1, 2, 3)}
+
+        deleted = svc.delete_after_watch("Naruto", 3)
+
+        assert deleted == [1, 2, 3]
+        assert not any(path.exists() for path in files.values())
+        assert not anime_dir.exists()
+
+    def test_older_watched_keeps_newer_episodes(self, svc):
+        anime_dir = svc.download_dir / "Naruto"
+        older = _add_episode_file(anime_dir, 1)
+        watched = _add_episode_file(anime_dir, 2)
+        newer = _add_episode_file(anime_dir, 5)
+
+        deleted = svc.delete_after_watch("Naruto", 2)
+
+        assert deleted == [2]
+        assert older.exists()
+        assert not watched.exists()
+        assert newer.exists()
+
+    def test_older_cleanup_can_be_disabled(self, svc):
+        anime_dir = svc.download_dir / "Naruto"
+        older = _add_episode_file(anime_dir, 1)
+        watched = _add_episode_file(anime_dir, 2)
+
+        deleted = svc.delete_after_watch("Naruto", 2, delete_older=False)
+
+        assert deleted == [2]
+        assert older.exists()
+        assert not watched.exists()
+
+    def test_watched_cleanup_can_be_disabled(self, svc):
+        anime_dir = svc.download_dir / "Naruto"
+        older = _add_episode_file(anime_dir, 1)
+        watched = _add_episode_file(anime_dir, 2)
+
+        deleted = svc.delete_after_watch("Naruto", 2, delete_watched=False)
+
+        assert deleted == [1]
+        assert not older.exists()
+        assert watched.exists()
+
+    def test_ignores_non_video_and_non_numeric_files(self, svc):
+        anime_dir = svc.download_dir / "Naruto"
+        older = _add_episode_file(anime_dir, 1)
+        watched = _add_episode_file(anime_dir, 2, ext=".mp4")
+        notes = anime_dir / "notes.txt"
+        notes.write_text("keep me")
+        extra = anime_dir / "extra.mkv"
+        extra.write_bytes(b"x" * (1024 * 1024))
+
+        deleted = svc.delete_after_watch("Naruto", 2)
+
+        assert deleted == [1, 2]
+        assert not older.exists() and not watched.exists()
+        assert notes.exists() and extra.exists()
+
+    def test_invalid_title_raises_value_error(self, svc):
+        with pytest.raises(ValueError):
+            svc.delete_after_watch("../secret", 1)
+
+    def test_returns_empty_when_anime_dir_missing(self, svc):
+        assert svc.delete_after_watch("NoSuchAnime", 1) == []
+
+
+# ---------------------------------------------------------------------------
 # delete_anime
 # ---------------------------------------------------------------------------
 

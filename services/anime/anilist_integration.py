@@ -697,12 +697,28 @@ def _delete_local_episode_after_watch(
     episode: int,
     anilist_id: int,
 ) -> None:
-    """Remove a local episode after it has been marked as watched."""
-    if not settings.offline_sync.delete_after_watch:
+    """Remove a local episode after it has been marked as watched.
+
+    If the watched episode is the newest downloaded one, older local episodes
+    are removed as well when that behavior is enabled.
+    """
+    delete_watched = settings.offline_sync.delete_after_watch
+    delete_older = settings.offline_sync.delete_older_after_watch
+    if not (delete_watched or delete_older):
         return
     try:
-        if local_service.delete_episode(anime_title, episode, anilist_id=anilist_id):
+        deleted = local_service.delete_after_watch(
+            anime_title,
+            episode,
+            anilist_id=anilist_id,
+            delete_watched=delete_watched,
+            delete_older=delete_older,
+        )
+        if episode in deleted:
             logger.info(f"🗑️  Arquivo local deletado (episódio {episode})")
+        older = [number for number in deleted if number != episode]
+        if older:
+            logger.info(f"🗑️  Episódios antigos apagados: {', '.join(map(str, older))}")
     except Exception as exc:
         logger.warning(f"⚠️  Erro ao deletar arquivo local: {exc!r}")
 
