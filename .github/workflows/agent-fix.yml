@@ -1,0 +1,130 @@
+name: agent-fix
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+concurrency:
+  group: agent-fix-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PR: ${{ github.event.pull_request.number }}
+  MODEL: opencode-go/deepseek-v4.1-flash
+  MAX_ROUNDS: "3"
+
+jobs:
+  fix:
+    if: >-
+      github.event.review.state == 'changes_requested' &&
+      startsWith(github.event.pull_request.head.ref, 'bot/issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Gerar token do App implementer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
+
+      - name: Checkout do branch do PR
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv e opencode
+        run: |
+          set -euo pipefail
+          pip install uv
+          npm install -g @opencode/cli@2.5.1
+
+      - name: Verificar limite de rodadas
+        id: rounds
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          N=$(gh api "repos/${{ github.repository }}/pulls/$PR/reviews" \
+              --jq '[.[] | select(.state=="CHANGES_REQUESTED")] | length')
+          echo "rodada de correção: $N de $MAX_ROUNDS"
+          if [ "$N" -ge "$MAX_ROUNDS" ]; then
+            gh pr comment "$PR" --body "🤖 Limite de $MAX_ROUNDS rodadas atingido. Escalando para humano."
+            gh pr edit "$PR" --add-label bot:escalated --remove-label bot:changes || true
+            echo "stop=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Corrigir ressalvas
+        if: steps.rounds.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ github.repository }}/pulls/$PR/reviews" \
+            --jq '[.[] | select(.state=="CHANGES_REQUESTED")] | last | .body' > /tmp/review.md
+          ISSUE=$(echo "${{ github.event.pull_request.head.ref }}" | sed -E 's#^bot/issue-##')
+          gh issue view "$ISSUE" --json title,body --jq '"Título: \(.title)\n\n\(.body)"' > /tmp/issue.txt 2>/dev/null || true
+
+          PROMPT=$(cat <<EOF
+          Você é o implementador automático do repositório ani-tupi, corrigindo um PR.
+
+          Leia e siga o AGENTS.md. Regras:
+          - corrija SOMENTE as ressalvas do revisor; não faça mudanças fora de escopo
+          - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
+          - não rode git commit, git push nem gh pr create; o workflow cuida disso
+          - rode os testes relevantes e o ruff antes de terminar
+
+          Issue original:
+          $(cat /tmp/issue.txt 2>/dev/null || echo "(sem issue)")
+
+          Ressalvas do revisor (PR #$PR):
+          $(cat /tmp/review.md)
+
+          Se não houver nada a corrigir, não altere arquivos.
+          EOF
+          )
+          opencode run --auto --archived -m "$MODEL" "$PROMPT"
+
+      - name: Guard de paths
+        if: steps.rounds.outputs.stop != 'true'
+        run: |
+          set -euo pipefail
+          git add -A
+          git diff --cached --name-only > /tmp/changed.txt
+          if [ ! -s /tmp/changed.txt ]; then
+            echo "nada mudou"
+            exit 0
+          fi
+          echo "Arquivos alterados:"; cat /tmp/changed.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Arquivos proibidos: $FORBIDDEN"; exit 1
+          fi
+
+      - name: Commit e push
+        if: steps.rounds.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then
+            echo "sem mudanças para commitar"
+            exit 0
+          fi
+          git config user.name "levy-implementer-bot[bot]"
+          git config user.email "6186042+levy-implementer-bot[bot]@users.noreply.github.com"
+          git commit -m "fix: corrige ressalvas do review (#$PR)"
+          git push origin "HEAD:${{ github.event.pull_request.head.ref }}"
+          gh pr edit "$PR" --remove-label bot:changes || true
