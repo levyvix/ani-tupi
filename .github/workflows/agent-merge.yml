@@ -5,6 +5,9 @@ on:
     types: [submitted]
   pull_request:
     types: [labeled]
+  workflow_run:
+    workflows: ["CI", "Build Test"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -52,6 +55,12 @@ jobs:
           REPO="${{ github.repository }}"
           API="repos/$REPO"
           PR="${{ inputs.pr || github.event.pull_request.number }}"
+          if [ -z "$PR" ]; then
+            SHA0="${{ github.event.workflow_run.head_sha }}"
+            PR=$(gh api "$API/commits/$SHA0/pulls" \
+              --jq '[.[] | select(.state=="open")][0].number // empty')
+          fi
+          [ -n "$PR" ] || { echo "sem PR aberto"; exit 0; }
 
           STATE=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
           [ "$STATE" = "OPEN" ] || { echo "PR está $STATE"; exit 0; }
