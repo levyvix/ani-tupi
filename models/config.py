@@ -350,7 +350,7 @@ class AnimeDownloadSettings(BaseModel):
         description="Pasta onde os episódios de anime baixados serão salvos",
     )
     max_parallel_downloads: int = Field(
-        3,
+        10,
         ge=1,
         le=16,
         description="Número máximo de episódios baixados ao mesmo tempo (1 = um por vez; 16 = máximo)",
