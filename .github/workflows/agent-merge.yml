@@ -1,0 +1,72 @@
+name: agent-merge
+
+on:
+  check_suite:
+    types: [completed]
+
+concurrency:
+  group: agent-merge-${{ github.event.check_suite.head_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar token do App reviewer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.REVIEWER_APP_ID }}
+          private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
+
+      - name: Avaliar CI + review e mergear
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ github.event.check_suite.head_sha }}
+          CONCLUSION: ${{ github.event.check_suite.conclusion }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          API="repos/$REPO"
+
+          PR=$(gh api "$API/commits/$SHA/pulls" --jq '[.[] | select(.state=="open")][0].number // empty')
+          [ -z "$PR" ] && { echo "sem PR aberto para $SHA"; exit 0; }
+
+          HEAD=$(gh pr view "$PR" --json headRefName --jq .headRefName)
+          case "$HEAD" in bot/issue-*) ;; *) echo "PR não é do bot"; exit 0 ;; esac
+
+          LABELS=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join(",")')
+          echo "PR #$PR head=$HEAD labels=$LABELS"
+          echo "$LABELS" | grep -q 'bot:approved' || { echo "sem bot:approved"; exit 0; }
+
+          if [ "$CONCLUSION" = "failure" ]; then
+            gh pr comment "$PR" --body "🤖 CI falhou (check suite ${{ github.event.check_suite.id }}). Não vou mergear."
+            gh pr edit "$PR" --add-label bot:blocked || true
+            exit 0
+          fi
+
+          PENDING=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.status != "completed")] | length')
+          FAILED=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")] | length')
+          echo "pendencias=$PENDING falhas=$FAILED"
+          if [ "$PENDING" -gt 0 ]; then echo "ainda há checks rodando; aguardo o próximo check_suite"; exit 0; fi
+          if [ "$FAILED" -gt 0 ]; then
+            gh pr comment "$PR" --body "🤖 Há checks falhando. Não vou mergear."
+            gh pr edit "$PR" --add-label bot:blocked || true
+            exit 0
+          fi
+
+          LAST=$(gh api "$API/pulls/$PR/reviews" \
+            --jq '[.[] | select(.user.login == "levy-reviewer-bot[bot]")] | last | .state')
+          if [ "$LAST" != "APPROVED" ]; then echo "último review do reviewer: $LAST"; exit 0; fi
+
+          gh pr merge "$PR" --squash --delete-branch
+          gh pr edit "$PR" --add-label bot:merged || true
+
+          ISSUE=$(echo "$HEAD" | sed -E 's#^bot/issue-##')
+          gh issue close "$ISSUE" --reason completed \
+            --comment "Concluída pelo loop automático no PR #$PR." 2>/dev/null || true
