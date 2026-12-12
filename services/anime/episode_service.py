@@ -12,9 +12,9 @@ import json
 import re
 
 from models import EpisodeContext
-from models.config import get_data_path
+from models.config import get_data_path, settings
 from scrapers.plugins.utils import http_head_with_fallback
-from services.anilist.anilist_service import get_scraper_cache, set_scraper_cache
+from services.anilist.anilist_service import get_scraper_cache
 from services.anime.anime_persistence import load_anilist_source_bindings, load_anilist_urls
 from services.core import ui_bridge
 from services.core.history_service import reset_history
@@ -467,12 +467,12 @@ def load_episode_list(
 
     logger.info(f"📺 Carregando episódios de '{selected_anime}'...")
     with ui_bridge.loading("Consultando fontes e carregando episódios..."):
-        if search_results is None:
-            rep.search_episodes(selected_anime, source_filter=source_filter)
-        else:
-            rep.search_episodes(
-                selected_anime, search_results=search_results, source_filter=source_filter
-            )
+        options = {}
+        if search_results is not None:
+            options["search_results"] = search_results
+        if anilist_id and settings.cache.episodes_cache_enabled:
+            options["anilist_id"] = anilist_id
+        rep.search_episodes(selected_anime, source_filter=source_filter, **options)
     episode_list = rep.get_episode_list(selected_anime, season=season)
     scraper_episode_count = len(episode_list)
 
@@ -493,5 +493,4 @@ def load_episode_list(
         ui_bridge.prompt("\nPressione Enter para voltar...")
         return None, 0
 
-    set_scraper_cache(selected_anime, scraper_episode_count, episode_list)
     return episode_list, scraper_episode_count

@@ -445,6 +445,7 @@ def anime(args) -> None:
                     episode,
                     url_result,
                     include_source_context=True,
+                    defer_alternatives=True,
                 )
             logger.info(f"[DEBUG] Final sources count: {len(sources)}")
 
@@ -492,7 +493,8 @@ def anime(args) -> None:
             debug=args.debug,
             anilist_id=ctx.anilist_id,
             anilist_episodes=ctx.total_episodes_anilist,
-            url_probe=probe_url_playable,
+            extractor=None if url_result.is_local else url_result.resolve_candidate,
+            url_probe=None if url_result.is_local else probe_url_playable,
         )
 
         playback_result = fallback_result.playback_result
@@ -515,6 +517,7 @@ def anime(args) -> None:
                     episode,
                     fresh_result,
                     include_source_context=True,
+                    defer_alternatives=True,
                 )
                 fallback_result = play_episode_with_fallback(
                     player=player,
@@ -526,6 +529,7 @@ def anime(args) -> None:
                     debug=args.debug,
                     anilist_id=ctx.anilist_id,
                     anilist_episodes=ctx.total_episodes_anilist,
+                    extractor=url_result.resolve_candidate,
                     url_probe=probe_url_playable,
                 )
                 playback_result = fallback_result.playback_result

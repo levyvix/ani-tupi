@@ -236,6 +236,9 @@ class IPCHandler:
         # Observe playback position so a source switch can resume where it stopped.
         # Purely reactive: the loop never blocks on a get_property round-trip.
         self.send_mpv_command(sock, "observe_property", [1, "time-pos"])
+        prepared_episode = None
+        if settings.performance.prefetch_next_episode and episode_context.get("source") != "local":
+            self.send_mpv_command(sock, "observe_property", [2, "percent-pos"])
         last_time_pos: float | None = None
         playback_started = False
 
@@ -256,7 +259,26 @@ class IPCHandler:
                         try:
                             msg = json.loads(line)
                             if msg.get("event") == "property-change":
-                                if msg.get("name") == "time-pos":
+                                if msg.get("name") == "percent-pos":
+                                    percent = msg.get("data")
+                                    current = episode_context.get("episode_number", 1)
+                                    if (
+                                        isinstance(percent, (int, float))
+                                        and percent >= settings.performance.prefetch_percent
+                                        and current != prepared_episode
+                                        and current < (episode_context.get("total_episodes") or 0)
+                                        and episode_context.get("source") != "local"
+                                        and settings.performance.prefetch_next_episode
+                                    ):
+                                        from services.repository import rep
+
+                                        prepared_episode = current
+                                        rep.prefetch_episode(
+                                            episode_context["anime_title"],
+                                            current + 1,
+                                            episode_context["source"],
+                                        )
+                                elif msg.get("name") == "time-pos":
                                     pos = msg.get("data")
                                     if isinstance(pos, (int, float)):
                                         last_time_pos = float(pos)

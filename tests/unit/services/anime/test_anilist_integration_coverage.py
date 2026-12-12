@@ -1,7 +1,7 @@
 """Coverage tests for services/anime/anilist_integration.py.
 
 Strategy: mock only external boundaries (anilist_client, ui_bridge, rep,
-get_scraper_cache/set_scraper_cache, incremental_search_anime, etc.).
+get_scraper_cache, incremental_search_anime, etc.).
 Never mock internal pure logic.
 """
 
@@ -899,7 +899,6 @@ class TestLoadEpisodeList:
         monkeypatch.setattr(mod, "rep", rep)
         ui = _make_ui_bridge_mock()
         monkeypatch.setattr(mod, "ui_bridge", ui)
-        monkeypatch.setattr(mod, "set_scraper_cache", lambda *a: None)
         episode_list, count = mod.load_episode_list("Anime", None, None, None, 0)
         assert episode_list == eps
         assert count == 2
@@ -943,7 +942,6 @@ class TestLoadEpisodeList:
         monkeypatch.setattr(mod, "load_anilist_urls", lambda aid: {"src1": "http://url1"})
         ui = _make_ui_bridge_mock()
         monkeypatch.setattr(mod, "ui_bridge", ui)
-        monkeypatch.setattr(mod, "set_scraper_cache", lambda *a: None)
         episode_list, count = mod.load_episode_list("Anime", "Anime", "src1", "http://url1", 1)
         rep.add_anime.assert_called()
 
@@ -969,7 +967,6 @@ class TestLoadEpisodeList:
         monkeypatch.setattr(mod, "rep", rep)
         monkeypatch.setattr(mod, "load_anilist_source_bindings", lambda _aid: bindings)
         monkeypatch.setattr(mod, "load_anilist_urls", lambda _aid: {})
-        monkeypatch.setattr(mod, "set_scraper_cache", lambda *args: None)
 
         episode_list, count = mod.load_episode_list("Anime", "Anime", "anitube", None, 1)
 
@@ -979,7 +976,7 @@ class TestLoadEpisodeList:
             ("Anime", "https://anitube.example/anime", "anitube", {"cid": "anitube"}),
             ("Anime", "https://otaku.example/anime", "otakulogia", {"cid": "otaku"}),
         ]
-        rep.search_episodes.assert_called_once_with("Anime", source_filter=None)
+        rep.search_episodes.assert_called_once_with("Anime", source_filter=None, anilist_id=1)
 
     def test_saved_title_with_fallback_url(self, monkeypatch):
         mod = _mod_episode_loader()
@@ -991,7 +988,6 @@ class TestLoadEpisodeList:
         monkeypatch.setattr(mod, "load_anilist_urls", lambda aid: {})
         ui = _make_ui_bridge_mock()
         monkeypatch.setattr(mod, "ui_bridge", ui)
-        monkeypatch.setattr(mod, "set_scraper_cache", lambda *a: None)
         episode_list, count = mod.load_episode_list("Anime", "Anime", "src1", "http://url1", 1)
         rep.add_anime.assert_called_with("Anime", "http://url1", "src1")
 
@@ -1003,7 +999,6 @@ class TestLoadEpisodeList:
         monkeypatch.setattr(mod, "rep", rep)
         ui = _make_ui_bridge_mock()
         monkeypatch.setattr(mod, "ui_bridge", ui)
-        monkeypatch.setattr(mod, "set_scraper_cache", lambda *args: None)
 
         episode_list, count = mod.load_episode_list(
             "Anime",
@@ -1024,7 +1019,9 @@ class TestLoadEpisodeList:
             "configured-source",
             {"cid": "configured"},
         )
-        rep.search_episodes.assert_called_once_with("Anime", source_filter="configured-source")
+        rep.search_episodes.assert_called_once_with(
+            "Anime", source_filter="configured-source", anilist_id=42
+        )
         rep.get_episode_list.assert_called_once_with("Anime", season=2)
 
 
@@ -1470,9 +1467,6 @@ class TestAnilistAnimeFlow:
         )
         monkeypatch.setattr(mod, "anilist_client", client)
 
-        loader_mock = MagicMock()
-        monkeypatch.setattr(mod, "loader", loader_mock)
-
         rep_mock = MagicMock()
         rep_mock.anime_to_anilist_id = {}
         rep_mock.get_active_sources.return_value = ["src1"]
@@ -1485,8 +1479,6 @@ class TestAnilistAnimeFlow:
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: None)
         monkeypatch.setattr(mod, "save_language_preference", lambda aid, lang: None)
         monkeypatch.setattr(mod, "get_scraper_cache", lambda q: None)
-        # set_scraper_cache lives in episode_loader, not anilist_integration; patch there
-        monkeypatch.setattr(_mod_episode_loader(), "set_scraper_cache", lambda *a: None)
         monkeypatch.setattr(
             mod, "incremental_search_anime", lambda q, **kw: (None, ["Test Anime [src]"])
         )

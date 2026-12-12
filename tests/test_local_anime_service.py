@@ -356,6 +356,12 @@ class TestGetAnimeInfo:
 
 
 class TestDeleteEpisode:
+    def test_does_not_delete_unrelated_title_for_missing_identity(self, svc):
+        by_title = _add_episode_file(svc.download_dir / "Example", 1)
+        by_id = _add_episode_file(svc.download_dir / "anilist-42", 1)
+        assert not svc.delete_episode("Example", 1, anilist_id=42)
+        assert by_title.exists() and by_id.exists()
+
     def test_returns_false_when_anime_dir_missing(self, svc):
         result = svc.delete_episode("NoSuchAnime", 1)
         assert result is False

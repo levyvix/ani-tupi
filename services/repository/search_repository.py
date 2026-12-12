@@ -10,7 +10,13 @@ from dataclasses import dataclass, field
 
 from models.config import settings
 from models.anime import SearchResults, SearchMetadata, AnimeSearchResult
-from scrapers.core.search_deadline import SearchDeadlineExceeded, use_search_deadline
+from scrapers.core.search_deadline import (
+    SearchDeadlineExceeded,
+    current_search_deadline,
+    use_search_deadline,
+)
+from services.repository.search_budget import budget_exhausted, within_search_budget
+from services.repository.source_priority import order_sources, record_source_failure
 from utils.title_normalization import (
     dedup_signature,
     get_compact_normalized_title_key,
@@ -151,8 +157,10 @@ class SearchRepository:
 
     def clear_search_cache(self, query: str) -> bool:
         """Remove one persistent search result entry for ``query``."""
+        from services.repository.episode_cache import clear_episode_cache
         from utils.cache import get_cache
 
+        clear_episode_cache(query)
         return get_cache().delete(normalize_search_cache_key(query))
 
     def _build_search_results(self, query: str, state: _SearchState | None = None) -> SearchResults:
@@ -323,16 +331,14 @@ class SearchRepository:
             or all(w in title_words for w in query_words)
         )
 
-    def _sorted_sources(self) -> list[tuple]:
-        """Return sources sorted by priority order, then alphabetically."""
-        sources = list(self.sources.items())
+    def _sorted_sources(self, query: str) -> list[tuple]:
+        """Start likely working providers first, keeping all others as fallback."""
         priority = settings.plugins.priority_order
-        if priority:
-            priority_map = {name: i for i, name in enumerate(priority)}
-            sources.sort(key=lambda x: priority_map.get(x[0], len(priority)))
-        else:
-            sources.sort(key=lambda x: x[0])
-        return sources
+        names = list(self.sources) if priority else sorted(self.sources)
+        ordered = order_sources(
+            [(self.sources[name], name) for name in names], query, priority=priority
+        )
+        return [(name, plugin) for plugin, name in ordered]
 
     @staticmethod
     def _search_source(plugin, query: str, deadline: float) -> _SourceSearchOutcome:
@@ -358,9 +364,12 @@ class SearchRepository:
         executor = ThreadPoolExecutor(max_workers=min(len(self.sources), n_cpu))
         has_pending_sources = False
         timed_out_sources: list[str] = []
-        sources = self._sorted_sources()
+        sources = self._sorted_sources(query)
         timeout = settings.performance.http_timeout * 6
         deadline = time.monotonic() + timeout
+        budget = current_search_deadline()
+        if budget is not None:
+            deadline = min(deadline, budget)
 
         try:
             future_to_source = {
@@ -406,6 +415,7 @@ class SearchRepository:
                     timed_out_sources.append(source)
                     continue
                 if outcome.error is not None:
+                    record_source_failure(source)
                     continue
 
                 for anime in outcome.results:
@@ -415,6 +425,8 @@ class SearchRepository:
 
             timed_out_sources = list(dict.fromkeys(timed_out_sources))
             if timed_out_sources:
+                for source in timed_out_sources:
+                    record_source_failure(source)
                 logger.warning(
                     "Timeout ao buscar fontes de anime: {}", ", ".join(timed_out_sources)
                 )
@@ -514,6 +526,7 @@ class SearchRepository:
             return SearchResults(query=query, results=(), metadata={})
         return None
 
+    @within_search_budget
     def search_anime(self, query: str, verbose: bool = True) -> SearchResults:
         """Search for anime across all registered sources.
 
@@ -536,7 +549,7 @@ class SearchRepository:
                 logger.info(f"ℹ️  Usando cache para '{query}' ({len(cached_data)} animes)")
             state = _SearchState()
             for anime_title, sources_list in cached_data.items():
-                for url, source, params in sources_list:
+                for url, source, params in order_sources(sources_list, anime_title):
                     self._add_anime_to_state(state, anime_title, url, source, params)
             total_ms = int((time.time() - search_start) * 1000)
             state.metadata = {
@@ -567,6 +580,8 @@ class SearchRepository:
         state = _SearchState()
 
         for num_words in range(len(words), min_words - 1, -1):
+            if budget_exhausted():
+                break
             partial_query = " ".join(words[:num_words])
             last_used_query = partial_query
             last_used_words = num_words
@@ -610,6 +625,7 @@ class SearchRepository:
         self._publish_state(state)
         return result
 
+    @within_search_budget
     def search_anime_with_word_limit(
         self, query: str, word_limit: int, verbose: bool = True
     ) -> SearchResults:

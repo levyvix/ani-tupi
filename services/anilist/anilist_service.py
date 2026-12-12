@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from thefuzz import fuzz
 
 from models.config import settings
+from services.repository.episode_cache import cached_anilist_id, episode_ttl, ttl_for_status
 from models.models import AniListAnime, AniListSearchResult, Status
 from services.anilist.client import anilist_client
 from services.core import ui_bridge
@@ -232,7 +233,7 @@ def clear_discovery_cache(anime_title: str | None = None) -> int:
     return 1
 
 
-def get_anilist_metadata(anilist_id: int) -> AniListAnime | None:
+def get_anilist_metadata(anilist_id: int, *, client=None) -> AniListAnime | None:
     """Fetch and cache complete AniList metadata (title, cover, etc).
 
     Args:
@@ -257,14 +258,12 @@ def get_anilist_metadata(anilist_id: int) -> AniListAnime | None:
 
     try:
         # Fetch from AniList API
-        metadata = anilist_client.get_anime_by_id(anilist_id)
+        metadata = (client or anilist_client).get_anime_by_id(anilist_id)
 
-        if metadata:
+        if isinstance(metadata, AniListAnime):
             # Cache as dict for compatibility
-            cache.set(cache_key, metadata.model_dump(), ttl=2592000)
-            return metadata
-
-        return None
+            cache.set(cache_key, metadata.model_dump(), ttl=ttl_for_status(metadata.status))
+        return metadata
 
     except (ValidationError, TypeError, KeyError) as e:
         logger.info(f"⚠️  Erro ao buscar metadata do AniList ID {anilist_id}: {e}")
@@ -413,8 +412,7 @@ def get_scraper_cache(anime_title: str):
         return None
 
     try:
-        # Try to discover AniList ID for better cache lookup
-        anilist_id = get_anilist_id_from_title(anime_title)
+        anilist_id = cached_anilist_id(anime_title)
 
         if anilist_id:
             cache_key = f"episodes:{anilist_id}"
@@ -453,8 +451,7 @@ def set_scraper_cache(anime_title: str, episode_count: int, episode_urls: list[s
     try:
         cache_obj = get_cache()
 
-        # Try to discover AniList ID for better cache key
-        anilist_id = get_anilist_id_from_title(anime_title)
+        anilist_id = cached_anilist_id(anime_title)
 
         if anilist_id:
             cache_key = f"episodes:{anilist_id}"
@@ -462,7 +459,7 @@ def set_scraper_cache(anime_title: str, episode_count: int, episode_urls: list[s
             cache_key = f"episodes:{anime_title}"
 
         # Save to unified cache system
-        cache_obj.set(cache_key, episode_urls, ttl=settings.performance.default_ttl_hours * 3600)
+        cache_obj.set(cache_key, episode_urls, ttl=episode_ttl(anilist_id))
 
     except Exception:
         pass  # Silent fail - cache is optional

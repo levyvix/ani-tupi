@@ -105,6 +105,10 @@ class AniListSettings(BaseModel):
 class CacheSettings(BaseModel):
     """Unified cache configuration with TTL and refresh options."""
 
+    finished_episodes_cache_ttl_seconds: int = Field(
+        86400, ge=60, description="Validade em segundos da lista de episódios de animes finalizados"
+    )
+
     cache_dir: Path = Field(
         default_factory=lambda: get_data_path() / "cache",
         description="Caminho da pasta de cache",
@@ -120,8 +124,8 @@ class CacheSettings(BaseModel):
         description="Pontuação mínima de similaridade (0 a 100) para encontrar o ID do AniList",
     )
     episodes_cache_enabled: bool = Field(
-        False,
-        description="Guardar listas de episódios em cache (desativado por padrão para buscar episódios novos)",
+        True,
+        description="Guardar listas de episódios por fonte durante buscas interativas",
     )
     # TTL Configuration
     search_cache_ttl_seconds: int = Field(
@@ -240,6 +244,26 @@ class PluginSettings(BaseModel):
 
 class PerformanceSettings(BaseModel):
     """Performance optimization settings for scrapers."""
+
+    search_timeout_seconds: float = Field(
+        30, gt=0, description="Tempo máximo total da busca progressiva em segundos"
+    )
+
+    source_cooldown_seconds: int = Field(
+        300, ge=0, description="Tempo em segundos para reduzir a prioridade de fontes instáveis"
+    )
+
+    prefetch_next_episode: bool = Field(
+        True, description="Preparar o link do próximo episódio durante a reprodução online"
+    )
+
+    prefetch_ttl_seconds: int = Field(
+        300, ge=1, description="Validade em segundos do link preparado para o próximo episódio"
+    )
+
+    prefetch_percent: int = Field(
+        85, ge=1, le=99, description="Porcentagem assistida para preparar o próximo episódio"
+    )
 
     # HTTP Client Settings
     http_timeout: int = Field(
@@ -455,6 +479,14 @@ class AiringSettings(BaseModel):
 
 class AiringDownloadsSettings(BaseModel):
     """Configuration for the non-interactive airing download monitor."""
+
+    max_parallel_anime: int = Field(
+        2, ge=1, le=8, description="Máximo de animes processados ao mesmo tempo pelo monitor"
+    )
+
+    max_parallel_sources: int = Field(
+        3, ge=1, le=8, description="Máximo de fontes consultadas em paralelo por anime"
+    )
 
     poll_interval_minutes: int = Field(
         30,

@@ -140,9 +140,9 @@ class UpdateCheckService:
 
     def _save_state(self, state: UpdateCheckState) -> None:
         try:
-            self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.state_path.open("w") as f:
-                json.dump(state.model_dump(mode="json"), f, indent=2)
+            from services.anime.download_catalog import atomic_write_json
+
+            atomic_write_json(self.state_path, state.model_dump(mode="json"))
         except Exception as exc:
             logger.debug(f"Update-check cache save failed: {exc}")
 

@@ -278,3 +278,120 @@ def test_cycle_filters_caught_up_before_source_lookup(
     assert result.exit_code == 0
     assert lookups == expected_ids
     assert [record["anilist_id"] for record in result.animes] == expected_ids
+
+
+def test_parallel_cycle_reuses_catalog_and_skips_alternative_players(
+    tmp_path, monkeypatch, repository, test_settings
+):
+    """Exercise both pools and a repeat cycle with no external media requests."""
+    from threading import Barrier
+
+    import httpx
+
+    from scrapers.loader import load_plugins
+    from services.anime.airing_sources import AiringSourceStore
+    from services.anime.download_catalog import DownloadCatalog
+    from services.anime.download_service import AnimeDownloadService
+
+    monkeypatch.setattr(test_settings.anime_download, "skip_already_downloaded", True)
+    monkeypatch.setattr(test_settings.anime_download, "max_parallel_downloads", 2)
+    service = AnimeDownloadService()
+    service.db_path = tmp_path / "downloads.json"
+    store = AiringSourceStore(tmp_path / "bindings.json")
+    catalog = DownloadCatalog(service.db_path, service.download_dir)
+    entries = [_entry(1, "Same title"), _entry(2, "Same title"), _entry(3, "Current")]
+    for entry in entries:
+        media = entry["media"]
+        anime_id = media["id"]
+        media["nextAiringEpisode"] = {"episode": 6, "airingAt": 4_000_000_000}
+        if anime_id == 3:
+            entry["progress"] = 5
+            continue
+        store.save_binding(
+            anime_id,
+            AiringSourceBinding(
+                title="Same title",
+                source="sushianimes",
+                anime_url=f"https://example.test/{anime_id}/primary",
+                alternatives=[
+                    AiringSourceCandidate(
+                        title="Same title",
+                        source="sushianimes",
+                        anime_url=f"https://example.test/{anime_id}/alternative",
+                    )
+                ],
+            ),
+        )
+        path = tmp_path / f"{anime_id}.mkv"
+        path.write_bytes(b"x" * (2 * 1024 * 1024))
+        catalog.register_episode("Same title", 4, path, anilist_id=anime_id, source="sushianimes")
+
+    pages = []
+    listings = Barrier(4, timeout=5)
+    transfers = Barrier(2, timeout=5)
+
+    def get(url, **kwargs):
+        pages.append(url)
+        if "/anime/" in url:
+            return httpx.Response(200, text='<div data-embed="123"></div>')
+        listings.wait()
+        return httpx.Response(
+            200,
+            text=f"""
+            <div class="episodes tab-content"><div class="tab-pane" id="season-1">
+            <a href="{url}/anime/4" title="Episode 4"></a>
+            <a href="{url}/anime/5" title="Episode 5"></a>
+            </div></div>
+        """,
+        )
+
+    def transfer(ydl, urls):
+        transfers.wait()
+        Path(ydl.params["outtmpl"]["default"].replace("%(ext)s", "mp4")).write_bytes(
+            b"x" * (2 * 1024 * 1024)
+        )
+
+    monkeypatch.setattr("scrapers.plugins.sushianimes.http_get_with_retry", get)
+    monkeypatch.setattr(
+        "scrapers.plugins.sushianimes.http_request_with_retry",
+        lambda *args, **kwargs: httpx.Response(200, text='{"file":"https://video.test/5.mp4"}'),
+    )
+    monkeypatch.setattr("yt_dlp.YoutubeDL.download", transfer)
+    loads = []
+
+    def load():
+        loads.append(True)
+        load_plugins(repository.register, plugins=["sushianimes"])
+
+    def cycle():
+        return AiringDownloadScheduler(
+            client=FakeClient(entries),
+            repository=repository,
+            download_service=service,
+            binding_resolver=store,
+            ensure_sources=load,
+            settings_obj=AiringDownloadSettings(
+                max_parallel_anime=2, max_parallel_sources=2, max_attempts=1
+            ),
+            state_path=tmp_path / "state.json",
+            lock_path=tmp_path / "lock",
+            log_path=tmp_path / "monitor.log",
+        ).run_once()
+
+    first = cycle()
+    assert first.successful == 2, first.animes
+    assert first.total_releasing == 3
+    assert first.caught_up == 1
+    assert first.pending == 0
+    assert [item["anilist_id"] for item in first.animes] == [1, 2]
+    assert sorted(page for page in pages if "/anime/" in page) == [
+        "https://example.test/1/primary/anime/5",
+        "https://example.test/2/primary/anime/5",
+    ]
+    assert len(pages) == 6
+    pages.clear()
+    second = cycle()
+    assert second.already_downloaded == 2
+    assert second.pending == 0
+    assert not pages
+    assert loads == [True]

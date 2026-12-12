@@ -71,6 +71,11 @@ class Cache(ABC):
         pass
 
     @abstractmethod
+    def keys(self) -> list[str]:
+        """Snapshot cache keys before selective invalidation."""
+        pass
+
+    @abstractmethod
     def clear(self) -> None:
         """Clear all cached items."""
         pass
@@ -151,6 +156,10 @@ class MemoryCache(Cache):
                 return True
             return False
 
+    def keys(self) -> list[str]:
+        with self._lock:
+            return list(self._cache)
+
     def clear(self) -> None:
         """Clear all cached items."""
         with self._lock:
@@ -228,6 +237,9 @@ class DiskCache(Cache):
             logger.debug("Cache delete failed for key %r: %s", key, e)
             return False
 
+    def keys(self) -> list[str]:
+        return list(self._cache)
+
     def clear(self) -> None:
         """Clear all cached items."""
         try:
@@ -240,7 +252,7 @@ class DiskCache(Cache):
         try:
             return CacheStats(
                 size=len(self._cache),
-                total_items=sum(1 for _ in self._cache.iterkeys()),
+                total_items=len(self.keys()),
             )
         except Exception:
             return CacheStats(size=0, total_items=0)
@@ -295,6 +307,9 @@ class HybridCache(Cache):
         memory_deleted = self._memory.delete(key)
         disk_deleted = self._disk.delete(key)
         return memory_deleted or disk_deleted
+
+    def keys(self) -> list[str]:
+        return list(set(self._memory.keys()).union(self._disk.keys()))
 
     def clear(self) -> None:
         """Clear both memory and disk."""
@@ -401,59 +416,9 @@ def clear_cache_all_with_mappings() -> None:
     clear_anilist_mapping()
 
 
-def clear_cache_by_prefix(prefix: str) -> None:
-    """Clear cache entries by prefix (limited implementation).
-
-    Note: Full implementation depends on cache backend type.
-    This is a basic implementation that works for most common cases.
-    """
+def clear_cache_by_prefix(prefix: str | tuple[str, ...]) -> None:
+    """Invalidate matching entries in every layer of the active cache."""
     cache = get_cache()
-
-    # Basic approach - iterate through all keys if possible
-    try:
-        # Check if cache has iterkeys method (disk cache)
-        if hasattr(cache, "iterkeys"):
-            keys_to_delete = []
-            for key in cache.iterkeys():
-                if key.startswith(prefix):
-                    keys_to_delete.append(key)
-            for key in keys_to_delete:
-                cache.delete(key)
-        elif hasattr(cache, "keys"):
-            # Memory cache or similar
-            all_keys = list(cache.keys())
-            keys_to_delete = [key for key in all_keys if key.startswith(prefix)]
-            for key in keys_to_delete:
-                cache.delete(key)
-    except Exception:
-        # Fallback: do nothing if cache operations fail
-        pass
-
-    try:
-        # Hybrid cache - clear disk component
-        if hasattr(cache, "_disk") and hasattr(cache._disk, "_cache"):
-            keys_to_delete = []
-            for key in cache._disk._cache.iterkeys():
-                if key.startswith(prefix):
-                    keys_to_delete.append(key)
-            for key in keys_to_delete:
-                cache._disk._cache.delete(key)
-            # Also clear from memory component
-            if hasattr(cache, "_memory") and hasattr(cache._memory, "_cache"):
-                memory_keys_to_delete = [
-                    key for key in cache._memory._cache.keys() if key.startswith(prefix)
-                ]
-                for key in memory_keys_to_delete:
-                    cache._memory.delete(key)
-            return
-    except (AttributeError, TypeError):
-        pass
-
-    try:
-        # Memory cache approach
-        if hasattr(cache, "_cache"):
-            keys_to_delete = [key for key in cache._cache.keys() if key.startswith(prefix)]
-            for key in keys_to_delete:
-                cache.delete(key)
-    except (AttributeError, TypeError):
-        pass
+    for key in cache.keys():
+        if isinstance(key, str) and key.startswith(prefix):
+            cache.delete(key)

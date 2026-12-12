@@ -207,6 +207,7 @@ class Repository:
         anime: str,
         source_filter: str | None = None,
         search_results: SearchResults | None = None,
+        anilist_id: int | None = None,
     ) -> None:
         """Search for episodes using one search snapshot or the legacy view."""
         source_entries = (
@@ -217,12 +218,20 @@ class Repository:
             self._search_repo.anime_to_urls,
             source_filter,
             source_entries,
+            anilist_id,
         )
 
     # Playback Methods
     def _detect_source_from_url(self, url: str) -> str | None:
         """Detect source from URL."""
         return self._ensure_coordinator()._detect_source_from_url(url)
+
+    def prefetch_episode(self, anime: str, episode: int, source: str) -> None:
+        """Resolve only the current provider's next page when available."""
+        for page, provider in self.get_all_episode_sources(anime, episode):
+            if provider == source:
+                self._ensure_coordinator().prefetch(page, source)
+                break
 
     def search_player(self, anime: str, episode_num: int) -> str | None:
         """Search for video URL."""

@@ -5,6 +5,7 @@ Provides episode discovery, file listing, and metadata tracking.
 """
 
 import json
+from contextlib import contextmanager
 from utils.logging import get_logger
 from pathlib import Path
 
@@ -235,6 +236,23 @@ class LocalAnimeService:
                 "episode_numbers": [],
             }
 
+    @contextmanager
+    def _locked_anime(self, title: str, anilist_id: int | None = None):
+        """Take destination then catalog locks in the same order as transfers."""
+        snapshot = self._load_database()
+        previous = snapshot.anime.get(history_key(snapshot, title, anilist_id))
+        identity = previous.anilist_id if previous else anilist_id
+        directory = stable_anime_directory(self.download_dir, title, identity)
+        with catalog_lock(directory), catalog_lock(self.db_path):
+            # Recheck identity after waiting, as the title key may have changed.
+            db = self._load_database()
+            key = history_key(db, title, anilist_id)
+            current = db.anime.get(key)
+            if (current.anilist_id if current else None) != identity:
+                yield None
+            else:
+                yield db, key, directory
+
     def delete_episode(
         self, anime_title: str, episode_num: int, *, anilist_id: int | None = None
     ) -> bool:
@@ -255,15 +273,11 @@ class LocalAnimeService:
         safe_title = Path(anime_title).name
         if not safe_title or safe_title != anime_title:
             raise ValueError("Título de anime inválido")
-        with catalog_lock(self.db_path):
-            db = self._load_database()
-            key = history_key(db, anime_title, anilist_id)
+        with self._locked_anime(safe_title, anilist_id) as locked:
+            if locked is None:
+                return False
+            db, key, anime_dir = locked
             history = db.anime.get(key)
-            anime_dir = stable_anime_directory(
-                self.download_dir,
-                safe_title,
-                history.anilist_id if history else None,
-            )
             if not anime_dir.exists():
                 return False
             video_extensions = (".mkv", ".mp4", ".avi", ".webm")
@@ -304,14 +318,10 @@ class LocalAnimeService:
         if not safe_title or safe_title != anime_title:
             raise ValueError("Título de anime inválido")
         try:
-            with catalog_lock(self.db_path):
-                db = self._load_database()
-                history = db.anime.get(anime_title)
-                anime_dir = stable_anime_directory(
-                    self.download_dir,
-                    safe_title,
-                    history.anilist_id if history else None,
-                )
+            with self._locked_anime(safe_title) as locked:
+                if locked is None:
+                    return False
+                db, _, anime_dir = locked
                 if not anime_dir.exists():
                     return False
 
@@ -338,24 +348,27 @@ class LocalAnimeService:
         Returns:
             List of cleared episode numbers
         """
-        db = self._load_database()
-        history = db.anime.get(anime_title)
+        with catalog_lock(self.db_path):
+            db = self._load_database()
+            history = db.anime.get(anime_title)
 
-        if not history:
-            return []
+            if not history:
+                return []
 
-        corrupted = [ep_num for ep_num, ep in history.episodes.items() if ep.status == "corrupted"]
+            corrupted = [
+                ep_num for ep_num, ep in history.episodes.items() if ep.status == "corrupted"
+            ]
 
-        for ep_num in corrupted:
-            del history.episodes[ep_num]
+            for ep_num in corrupted:
+                del history.episodes[ep_num]
 
-        if corrupted:
-            history.total_size_mb = sum(ep.file_size_mb for ep in history.episodes.values())
-            db.anime[anime_title] = history
-            self._save_database(db)
-            logger.info(f"Cleared {len(corrupted)} corrupted episodes from {anime_title}")
+            if corrupted:
+                history.total_size_mb = sum(ep.file_size_mb for ep in history.episodes.values())
+                db.anime[anime_title] = history
+                self._save_database_unlocked(db)
+                logger.info(f"Cleared {len(corrupted)} corrupted episodes from {anime_title}")
 
-        return corrupted
+            return corrupted
 
     def _has_video_files(self, directory: Path) -> bool:
         """Check if directory contains any video files.

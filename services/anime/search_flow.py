@@ -33,6 +33,7 @@ from models.anime import AnimeTitleResolution, SearchResults
 from utils.title_normalization import normalize_anime_title
 from services.core import ui_bridge
 from services.repository import rep
+from services.repository.search_budget import budget_exhausted, within_search_budget
 from utils.logging import get_logger
 
 __all__ = [
@@ -157,6 +158,7 @@ def _init_language_tracking(
         state.alternative_language = "english"
 
 
+@within_search_budget
 def incremental_search_anime(
     query: str,
     english_title: str | None = None,
@@ -259,7 +261,7 @@ def incremental_search_anime(
                     # prefixes. Start that pass with the complete title so a
                     # slug-based catalog can resolve the exact AniList name.
                     full_query = " ".join(words)
-                    if full_query != partial_query:
+                    if full_query != partial_query and not budget_exhausted():
                         _debug_incremental_search(
                             f"empty base results; retrying full title '{full_query}'"
                         )
@@ -283,7 +285,7 @@ def incremental_search_anime(
                         if current_results:
                             base_results = current_results.copy()
 
-                    if try_alternate_title and not current_results:
+                    if try_alternate_title and not current_results and not budget_exhausted():
                         alternate_title = state.alternative_title
                         if alternate_title:
                             alternate_variations = normalize_anime_title(
@@ -366,7 +368,7 @@ def incremental_search_anime(
                 #   (2+ words = specific enough query to be worth re-searching all scrapers)
                 # - This ensures we don't miss results from APIs that only match multi-word queries
                 #   (e.g., AnimesDigital finds Re:Zero for "re zero" but not for "re")
-                if len(filtered) <= 3 and current_word_count >= 2:
+                if len(filtered) <= 3 and current_word_count >= 2 and not budget_exhausted():
                     logger.debug(
                         f"Only {len(filtered)} filtered results for '{partial_query}', "
                         "performing fresh search instead"

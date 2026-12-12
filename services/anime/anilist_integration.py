@@ -10,9 +10,10 @@ from typing import Any
 from models.config import settings
 from services.anilist.client import anilist_client
 from services.repository import rep
+from services.repository.search_budget import budget_exhausted, within_search_budget
 from services.core import ui_bridge
-from services.anilist.anilist_service import get_scraper_cache
-from scrapers import loader
+from services.anilist.anilist_service import get_anilist_metadata, get_scraper_cache
+from services.core.startup import ensure_anime_sources
 from services.core.history_service import mark_episode_watched, save_history
 from utils.video_player import VideoPlayer
 from services.anime.source_management import switch_anime_source
@@ -114,6 +115,7 @@ def resolve_preferred_title(
     return english_title if default_language == "english" else romaji_title
 
 
+@within_search_budget
 def load_episodes_from_cache_or_search(
     query: str,
     anilist_id: int | None,
@@ -156,7 +158,7 @@ def load_episodes_from_cache_or_search(
     # AniList aliases are often indexed differently by Portuguese sources.
     # If the selected AniList title misses, try its other official title too.
     query_key = query.strip().casefold()
-    if not titles_with_sources:
+    if not titles_with_sources and not budget_exhausted():
         alternate_title = None
         if english_title and query_key == english_title.strip().casefold():
             alternate_title = romaji_title
@@ -354,7 +356,11 @@ def _get_anilist_titles(anilist_id: int) -> tuple[str | None, str | None]:
 
     Returns ``(english_title, romaji_title)``; either may be ``None``.
     """
-    anime_info = anilist_client.get_anime_by_id(anilist_id)
+    anime_info = (
+        get_anilist_metadata(anilist_id, client=anilist_client)
+        if settings.cache.episodes_cache_enabled
+        else anilist_client.get_anime_by_id(anilist_id)
+    )
     if not anime_info:
         return None, None
     return anime_info.title.english, anime_info.title.romaji
@@ -996,7 +1002,7 @@ def anilist_anime_flow(
 
     english_title, romaji_title = _get_anilist_titles(anilist_id)
 
-    loader.load_plugins(rep.register)
+    ensure_anime_sources()
 
     if anilist_id:
         rep.anime_to_anilist_id[anime_title] = anilist_id
