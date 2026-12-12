@@ -166,15 +166,29 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
 def _delete_watched_local_episode(
     anime_title: str, episode_number: int, anilist_id: int | None
 ) -> bool:
-    """Delete a local episode file after the user confirms watching it."""
+    """Delete a local episode file after the user confirms watching it.
+
+    When the watched episode is the newest downloaded one, older episodes are
+    removed too (unless disabled). Returns whether the watched file was deleted.
+    """
+    from models.config import settings
     from services.anime.local_anime_service import LocalAnimeService
 
     try:
         service = LocalAnimeService()
-        deleted = service.delete_episode(anime_title, episode_number, anilist_id=anilist_id)
-        if deleted:
+        deleted = service.delete_after_watch(
+            anime_title,
+            episode_number,
+            anilist_id=anilist_id,
+            delete_watched=True,
+            delete_older=settings.offline_sync.delete_older_after_watch,
+        )
+        if episode_number in deleted:
             logger.info(f"🗑️  Arquivo local deletado (episódio {episode_number})")
-        return deleted
+        older = [number for number in deleted if number != episode_number]
+        if older:
+            logger.info(f"🗑️  Episódios antigos apagados: {', '.join(map(str, older))}")
+        return episode_number in deleted
     except Exception as e:
         logger.info(f"⚠️  Erro ao deletar arquivo: {e}")
         return False

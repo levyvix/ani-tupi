@@ -386,6 +386,13 @@ class OfflineSyncConfig(BaseModel):
         default=True,
         description="Excluir arquivos locais após assistir, mesmo sem sincronizar com o AniList",
     )
+    delete_older_after_watch: bool = Field(
+        default=True,
+        description=(
+            "Ao assistir o episódio mais novo baixado, excluir também os episódios "
+            "locais mais antigos"
+        ),
+    )
 
 
 class MangaSettings(BaseModel):
