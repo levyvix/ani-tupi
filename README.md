@@ -228,6 +228,12 @@ não baixa episódios nem ativa o agendamento. `install` também não inicia um
 download imediatamente: o primeiro ciclo acontece no próximo horário do
 timer. Para executar uma verificação na hora, use `ani-tupi airing run`.
 
+Tanto o comando manual quanto o timer comparam seu progresso no AniList com
+o próximo episódio agendado. Se você já assistiu até o episódio 5 e o 6 ainda
+vai ao ar, o anime fica fora da verificação e da barra de progresso. Se o
+AniList não informar uma data futura válida, o monitor consulta as fontes
+para evitar perder lançamentos.
+
 O intervalo padrão é de 30 minutos e pode ser alterado para um divisor de uma
 hora (`1`, `2`, `3`, `4`, `5`, `6`, `10`, `12`, `15`, `20`, `30` ou `60`) pela
 configuração do monitor. Resultados equivalentes são exibidos como um único

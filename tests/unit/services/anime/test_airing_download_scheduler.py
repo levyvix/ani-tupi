@@ -245,3 +245,36 @@ def test_aggregated_source_download_falls_back_to_next_playable_source(tmp_path:
 
     assert result["successful"] == 1
     assert download_calls[0]["source"] == "source-b"
+
+
+@pytest.mark.parametrize(
+    ("progress", "episode", "airing_at", "expected_ids"),
+    [
+        (3, 4, 4_000_000_000, []),
+        (4, 4, 4_000_000_000, []),
+        (0, 1, 4_000_000_000, []),
+        (3, 5, 4_000_000_000, [1]),
+        (3, 4, 1, [1]),
+        (3, 4, None, [1]),
+    ],
+)
+def test_cycle_filters_caught_up_before_source_lookup(
+    tmp_path, progress, episode, airing_at, expected_ids
+):
+    entry = _entry(1, "One")
+    entry["progress"] = progress
+    entry["media"]["nextAiringEpisode"] = {"episode": episode, "airingAt": airing_at}
+    lookups = []
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([entry]),
+        binding_resolver=lookups.append,
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+
+    result = scheduler.run_once()
+
+    assert result.exit_code == 0
+    assert lookups == expected_ids
+    assert [record["anilist_id"] for record in result.animes] == expected_ids

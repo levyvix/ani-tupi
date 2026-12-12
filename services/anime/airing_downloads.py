@@ -28,6 +28,7 @@ __all__ = [
     "AiringDownloadsService",
     "AiringEpisodeSelector",
     "filter_current_releasing",
+    "is_caught_up",
     "select_published_episodes",
 ]
 
@@ -120,6 +121,16 @@ def _future_airing_cutoff(media: dict, now: float) -> int | None:
     if isinstance(airing_at, (int, float)) and airing_at > now:
         return episode
     return None
+
+
+def is_caught_up(entry: dict, *, now: float) -> bool:
+    """Skip source lookup only when the schedule rules out unseen episodes."""
+    media = entry.get("media")
+    progress = entry.get("progress")
+    if not isinstance(media, dict) or not isinstance(progress, int):
+        return False
+    cutoff = _future_airing_cutoff(media, now)
+    return cutoff is not None and progress >= cutoff - 1
 
 
 def select_published_episodes(

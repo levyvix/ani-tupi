@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from tqdm import tqdm
 
 from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
+from services.anime.airing_downloads import is_caught_up
 from services.repository import rep
 from utils.logging import get_logger
 
@@ -285,6 +287,12 @@ class AiringDownloadScheduler:
             if hasattr(self.client, "is_authenticated") and not self.client.is_authenticated():
                 raise RuntimeError("Autenticação AniList não encontrada ou inválida.")
             entries = self._fetch_entries()
+            now = time.time()
+            entries = [
+                entry
+                for entry in entries
+                if not isinstance(entry, dict) or not is_caught_up(entry, now=now)
+            ]
         except Exception as exc:  # one cycle must terminate cleanly and observably
             error = _safe_error(exc)
             self._append_log(f"cycle failed before anime processing: {error}")
