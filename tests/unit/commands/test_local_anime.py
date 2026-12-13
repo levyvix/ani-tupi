@@ -305,10 +305,7 @@ class TestDeleteEpisodeFlow:
         local_anime, calls, fake_player = _patch_common(
             monkeypatch,
             tmp_path,
-            [
-                "Episódio 10",  # Selector
-                None,  # Post playback (only back options remain)
-            ],
+            ["▶️  Continuar do episódio 10"],
             by_identity={42: [(10, ep10)]},
             on_confirm=auto_remove,
         )
@@ -316,16 +313,13 @@ class TestDeleteEpisodeFlow:
         handled = local_anime.play_downloaded_episodes(
             "Search Title",
             anilist_id=42,
-            continue_from=10,
+            continue_from=9,
             allow_online=True,
         )
 
         assert handled is True
         assert fake_player.call_count == 1
-        post_options = next(opts for msg, opts in calls if "O que quer fazer agora?" in msg)
-        assert post_options[0] == "📚 Voltar à biblioteca do anime"
-        assert "🗑️  Apagar episódio atual" not in post_options
-        assert all(not local_anime.is_replay(option) for option in post_options)
+        assert len(calls) == 1  # Only the initial selector, then back to airing.
 
     def test_episodes_for_anime_returns_empty_when_directory_removed(self, tmp_path):
         local_anime = importlib.import_module("commands.local_anime")

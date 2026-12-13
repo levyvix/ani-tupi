@@ -329,6 +329,10 @@ def _run_episode_loop(
             logger.info(f"❌ Anime não encontrado: {anime_title}")
             return True
 
+        if not episodes:
+            # Cleanup removed the last download. Return to the calling menu.
+            return True
+
         post_playback_action = _show_post_playback_menu(episodes, final_episode)
         current_idx = next(
             (i for i, (ep_num, _) in enumerate(episodes) if ep_num == final_episode),
