@@ -62,6 +62,10 @@ push:
     uv run --locked deptry .
     uv run --locked vulture commands manga_scrapers models scrapers services ui utils main.py manga_tupi.py plugin_manager.py --min-confidence 90
 
+# Install git hooks (prek)
+@hooks:
+    uv run --locked prek install
+
 # Install as global CLI
 @install:
     python3 install-cli.py

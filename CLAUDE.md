@@ -410,6 +410,13 @@ uv run --locked pytest                            # Test
 uv run --locked pytest -v --cov=. --cov-report=html  # Coverage (whole repo)
 ```
 
+**Git hooks**:
+`just hooks` (or `uv run --locked prek install`) installs prek hooks. Commits run
+ruff `--fix`/format plus file hygiene; pushes run the CI checks (`uv lock --check`,
+ruff, pyright, deptry, vulture, compile/import/`--help` smoke, pytest with coverage
+and the services gate). Run them by hand with `uv run --locked prek run --all-files`
+or `... --stage pre-push`.
+
 **Service-layer coverage gate**:
 The business-logic layer (`services/`) must stay at or above **80%** statement
 coverage. This is enforced in CI and can be checked locally with:

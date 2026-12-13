@@ -80,5 +80,6 @@ target/
 vendor/
 coverage/
 .coverage
+.coverage.*
 htmlcov/
 .cache/
