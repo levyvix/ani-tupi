@@ -15,7 +15,7 @@ on:
         required: true
 
 concurrency:
-  group: agent-merge-${{ github.event.pull_request.number }}
+  group: agent-merge-${{ github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 permissions:
@@ -65,12 +65,13 @@ jobs:
           STATE=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
           [ "$STATE" = "OPEN" ] || { echo "PR está $STATE"; exit 0; }
 
-          HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
-          case "$HEAD" in bot/issue-*) ;; *) echo "PR não é do bot"; exit 0 ;; esac
+          CROSS=$(gh pr view "$PR" --repo "$REPO" --json isCrossRepository --jq .isCrossRepository)
+          [ "$CROSS" = "false" ] || { echo "PR de fork; não mergeio"; exit 0; }
 
-          LABELS=$(gh pr view "$PR" --repo "$REPO" --json labels --jq '[.labels[].name] | join(",")')
-          echo "PR #$PR head=$HEAD labels=$LABELS"
-          echo "$LABELS" | grep -q 'bot:approved' || { echo "sem bot:approved"; exit 0; }
+          HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
+          DECISION=$(gh pr view "$PR" --repo "$REPO" --json reviewDecision --jq .reviewDecision)
+          echo "PR #$PR head=$HEAD reviewDecision=$DECISION"
+          [ "$DECISION" = "APPROVED" ] || { echo "reviewDecision=$DECISION; aguardo"; exit 0; }
 
           SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
           PENDING=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
@@ -90,12 +91,19 @@ jobs:
 
           LAST=$(gh api "$API/pulls/$PR/reviews" \
             --jq '[.[] | select(.user.login == "levy-reviewer-bot[bot]")] | last | .state')
-          [ "$LAST" = "APPROVED" ] || { echo "último review: $LAST"; exit 0; }
+          [ "$LAST" = "APPROVED" ] || { echo "último review do bot: $LAST"; exit 0; }
 
           gh pr ready "$PR" --repo "$REPO" || true
-          gh pr merge "$PR" --repo "$REPO" --squash --delete-branch
-          gh pr edit "$PR" --repo "$REPO" --add-label bot:merged || true
-
-          ISSUE=$(echo "$HEAD" | sed -E 's#^bot/issue-##')
-          gh issue close "$ISSUE" --repo "$REPO" --reason completed \
-            --comment "Concluída pelo loop automático no PR #$PR." 2>/dev/null || true
+          case "$HEAD" in
+            bot/issue-*)
+              gh pr merge "$PR" --repo "$REPO" --squash --delete-branch
+              gh pr edit "$PR" --repo "$REPO" --add-label bot:merged || true
+              ISSUE=$(echo "$HEAD" | sed -E 's#^bot/issue-##')
+              gh issue close "$ISSUE" --repo "$REPO" --reason completed \
+                --comment "Concluída pelo loop automático no PR #$PR." 2>/dev/null || true
+              ;;
+            *)
+              gh pr merge "$PR" --repo "$REPO" --squash
+              gh pr edit "$PR" --repo "$REPO" --add-label bot:merged || true
+              ;;
+          esac
