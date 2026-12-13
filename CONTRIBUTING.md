@@ -129,6 +129,26 @@ uv run --locked pytest         # Testes sem reescrever o lock
 `just check` executa Ruff, Pyright, Deptry e Vulture. A CI roda os mesmos
 checks antes dos testes.
 
+### Git hooks (prek)
+
+O repositório usa [prek](https://github.com/j178/prek), o pre-commit em Rust já
+presente nas dependências de desenvolvimento. Instale com `just hooks` (ou
+`uv run --locked prek install`). O hook aplica `ruff --fix` e `ruff-format` no
+commit e, no push, repete os checks da CI: `uv lock --check`, `ruff check`,
+`ruff format --check`, Pyright, Deptry, Vulture, `py_compile` dos entry points e
+plugins, smoke test de imports, `python main.py --help` e as duas rodadas de
+`pytest` (cobertura total e o gate de 80% em `services/`).
+
+Todos os hooks usam `uv run --locked`, então Ruff e demais ferramentas rodam na
+mesma versão do lockfile e da CI — não há `rev` de espelho para manter.
+
+Para rodar os hooks manualmente:
+
+```bash
+uv run --locked prek run --all-files                   # estágio pre-commit
+uv run --locked prek run --all-files --stage pre-push  # paridade com a CI
+```
+
 Use sempre `uv`. Nunca edite `pyproject.toml` à mão para dependências — use
 `uv add` / `uv remove`. Commits seguem Conventional Commits (`feat:`, `fix:`, …).
 

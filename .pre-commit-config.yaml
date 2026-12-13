@@ -1,25 +1,152 @@
-repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.10
-    hooks:
-      - id: ruff
-        args: [--fix]
-      - id: ruff-format
+# Hooks run by prek, the Rust implementation of pre-commit (already in the dev
+# dependency group). Commits stay fast: auto-fixing lint/format plus file
+# hygiene. Everything CI validates in .github/workflows/ci.yml runs on push.
+#
+#   uv run --locked prek install
+#   uv run --locked prek run --all-files                  # pre-commit stage
+#   uv run --locked prek run --all-files --stage pre-push # full CI parity
+#
+# Local hooks call `uv run --locked <tool>` instead of pinned remote mirrors, so
+# the versions always match the lockfile and the CI. The CI remains the source
+# of truth; these hooks only catch failures earlier.
+default_install_hook_types: [pre-commit, pre-push]
+# Vendored agent skills are reference material, not application code.
+exclude: ^(\.agents|\.claude|\.cursor)/
 
+repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.5.0
     hooks:
       - id: trailing-whitespace
+        stages: [pre-commit]
       - id: end-of-file-fixer
+        stages: [pre-commit]
       - id: check-yaml
+        stages: [pre-commit]
       - id: check-added-large-files
+        stages: [pre-commit]
 
+  # Every hook on `pre-push` runs on every push, like CI, instead of depending
+  # on which files happened to change.
   - repo: local
     hooks:
-      - id: pyright
-        name: pyright
-        entry: uv run --frozen pyright
+      # -- pre-commit: rewrite files ----------------------------------------
+      - id: ruff
+        name: ruff check --fix
+        entry: uv run --locked ruff check --fix
         language: system
         types: [python]
-        pass_filenames: false
         stages: [pre-commit]
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --locked ruff format
+        language: system
+        types: [python]
+        stages: [pre-commit]
+
+      # -- pre-push: mirrors `lint-and-test` --------------------------------
+      - id: uv-lock-check
+        name: uv lock --check
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+        # `uv sync --no-install-project` is intentionally not mirrored here: it
+        # mutates the shared .venv while other hooks run in parallel. `uv run
+        # --locked` already fails when the environment cannot be synced.
+
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --locked ruff check .
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: ruff-format-check
+        name: ruff format --check
+        entry: uv run --locked ruff format --check .
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: pyright
+        name: pyright
+        entry: uv run --locked pyright
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: deptry
+        name: deptry
+        entry: uv run --locked deptry .
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: vulture
+        name: vulture
+        entry: >-
+          uv run --locked vulture commands manga_scrapers models scrapers
+          services ui utils main.py manga_tupi.py plugin_manager.py
+          --min-confidence 90
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: py-compile
+        name: compile Python entry points and plugins
+        entry: >-
+          uv run --locked python -m compileall -q main.py manga_tupi.py
+          plugin_manager.py scrapers/plugins
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: import-smoke
+        name: import smoke test
+        entry: >-
+          uv run --locked python -c "from scrapers import loader; from services
+          import repository; from utils import video_player; import manga_tupi;
+          from main import cli"
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: cli-help
+        name: CLI --help smoke test
+        entry: uv run --locked python main.py --help
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      # The two pytest runs each get their own coverage data file: prek runs
+      # hooks in parallel, and sharing `.coverage` would corrupt the gate.
+      - id: pytest
+        name: pytest (coverage report)
+        entry: >-
+          env COVERAGE_FILE=.coverage.pytest uv run --locked pytest -v --cov=.
+          --cov-report=term-missing --cov-fail-under=0
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: pytest-services-coverage
+        name: pytest (services coverage gate >= 80%)
+        entry: >-
+          env COVERAGE_FILE=.coverage.services uv run --locked pytest
+          --cov=services --cov-report=term-missing
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
