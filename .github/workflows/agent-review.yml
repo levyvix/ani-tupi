@@ -97,7 +97,9 @@ jobs:
               fi
               ;;
             *)
-              [ -n "$FORBIDDEN" ] && echo "::warning::PR humano toca paths sensíveis: $FORBIDDEN"
+              if [ -n "$FORBIDDEN" ]; then
+                echo "::warning::PR humano toca paths sensíveis: $FORBIDDEN"
+              fi
               ;;
           esac
 
