@@ -2,23 +2,29 @@ name: agent-review
 
 on:
   pull_request:
-    types: [opened, synchronize, ready_for_review]
+    types: [opened, synchronize, ready_for_review, labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Número do PR a revisar"
+        required: true
 
 concurrency:
-  group: agent-review-${{ github.event.pull_request.number }}
+  group: agent-review-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
-  PR: ${{ github.event.pull_request.number }}
   MODEL: opencode-go/deepseek-v4.1-flash
 
 jobs:
   review:
-    # só PRs abertos pelo implementer
-    if: startsWith(github.event.pull_request.head.ref, 'bot/issue-')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.action != 'labeled' || github.event.label.name == 'bot:review'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -30,10 +36,35 @@ jobs:
           app-id: ${{ secrets.REVIEWER_APP_ID }}
           private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
 
+      - name: Resolver PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.rev.outputs.token }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PR="${INPUT_PR:-$EVENT_PR}"
+          [ -n "$PR" ] || { echo "::error::sem PR"; exit 1; }
+          DATA=$(gh pr view "$PR" --repo "$REPO" \
+            --json headRefName,headRefOid,baseRefOid,isCrossRepository,state)
+          CROSS=$(echo "$DATA" | jq -r .isCrossRepository)
+          if [ "$CROSS" = "true" ]; then
+            echo "::error::PR de fork não é revisado (secrets indisponíveis)"
+            exit 1
+          fi
+          {
+            echo "num=$PR"
+            echo "head_ref=$(echo "$DATA" | jq -r .headRefName)"
+            echo "head_sha=$(echo "$DATA" | jq -r .headRefOid)"
+            echo "base_sha=$(echo "$DATA" | jq -r .baseRefOid)"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Checkout do PR
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ steps.pr.outputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -51,43 +82,57 @@ jobs:
       - name: Guard de paths
         env:
           GH_TOKEN: ${{ steps.rev.outputs.token }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          BASE: ${{ steps.pr.outputs.base_sha }}
         run: |
           set -euo pipefail
-          BASE="${{ github.event.pull_request.base.sha }}"
           git diff --name-only "$BASE"...HEAD > /tmp/changed.txt
           echo "Arquivos do PR:"; cat /tmp/changed.txt
           FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
-          if [ -n "$FORBIDDEN" ]; then
-            echo "::error::PR toca arquivos proibidos: $FORBIDDEN"
-            exit 1
-          fi
+          case "$HEAD_REF" in
+            bot/issue-*)
+              if [ -n "$FORBIDDEN" ]; then
+                echo "::error::PR do bot toca arquivos proibidos: $FORBIDDEN"
+                exit 1
+              fi
+              ;;
+            *)
+              [ -n "$FORBIDDEN" ] && echo "::warning::PR humano toca paths sensíveis: $FORBIDDEN"
+              ;;
+          esac
 
       - name: Revisar
         env:
           GH_TOKEN: ${{ steps.rev.outputs.token }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PR_NUM: ${{ steps.pr.outputs.num }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          BASE: ${{ steps.pr.outputs.base_sha }}
         run: |
           set -euo pipefail
-          BASE="${{ github.event.pull_request.base.sha }}"
           git diff "$BASE"...HEAD > /tmp/pr.diff
           head -2000 /tmp/pr.diff > /tmp/pr.diff.trim
-          TITLE=$(gh pr view "$PR" --json title --jq .title)
+          TITLE=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json title --jq .title)
+          BODY=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json body --jq .body)
 
           PROMPT=$(cat <<EOF
           Você é o revisor automático do repositório ani-tupi. NÃO altere arquivos,
           NÃO commite, NÃO faça push. Apenas leia o diff e emita um veredito.
 
-          Critérios: segue o AGENTS.md? implementa exatamente o que o PR propõe?
+          Critérios: segue o AGENTS.md? a mudança é coerente e necessária?
           há bug, regressão, teste faltando, código morto, segredo, mudança fora de escopo?
+          Se for PR de branch bot/issue-*, confira se implementa a issue.
 
-          PR #$PR: $TITLE
+          PR #$PR_NUM ($HEAD_REF): $TITLE
+          Descrição:
+          $BODY
 
           Diff:
           $(cat /tmp/pr.diff.trim)
 
           Escreva o arquivo review-verdict.json no diretório atual com EXATAMENTE:
           {"verdict":"APPROVE"|"REQUEST_CHANGES","summary":"markdown curto com as ressalvas"}
-          Use APPROVE só se não houver nenhuma ressalva relevante.
+          Use APPROVE só se não houver nenhuma ressalva bloqueante.
           EOF
           )
           opencode run --auto --archived -m "$MODEL" "$PROMPT"
@@ -95,28 +140,32 @@ jobs:
       - name: Publicar review
         env:
           GH_TOKEN: ${{ steps.rev.outputs.token }}
+          PR_NUM: ${{ steps.pr.outputs.num }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
         run: |
           set -euo pipefail
+          REPO="${{ github.repository }}"
           if ! jq -e . review-verdict.json >/dev/null 2>&1; then
             echo "::error::veredito ausente ou inválido — falha fechada"
-            gh pr review "$PR" --request-changes --body "🤖 Não consegui produzir um veredito válido. Revisão humana necessária." || true
-            gh pr edit "$PR" --add-label bot:blocked || true
+            gh pr review "$PR_NUM" --repo "$REPO" --request-changes \
+              --body "🤖 Não consegui produzir um veredito válido. Revisão humana necessária." || true
             exit 1
           fi
           VERDICT=$(jq -r .verdict review-verdict.json)
           jq -r .summary review-verdict.json > /tmp/review-body.md
           case "$VERDICT" in
             APPROVE)
-              gh pr review "$PR" --approve --body-file /tmp/review-body.md
-              gh pr edit "$PR" --add-label bot:approved --remove-label bot:changes || true
+              gh pr review "$PR_NUM" --repo "$REPO" --approve --body-file /tmp/review-body.md
+              case "$HEAD_REF" in
+                bot/issue-*) gh pr edit "$PR_NUM" --repo "$REPO" --add-label bot:approved --remove-label bot:changes || true ;;
+              esac
               ;;
             REQUEST_CHANGES)
-              gh pr review "$PR" --request-changes --body-file /tmp/review-body.md
-              gh pr edit "$PR" --add-label bot:changes --remove-label bot:approved || true
+              gh pr review "$PR_NUM" --repo "$REPO" --request-changes --body-file /tmp/review-body.md
+              case "$HEAD_REF" in
+                bot/issue-*) gh pr edit "$PR_NUM" --repo "$REPO" --add-label bot:changes --remove-label bot:approved || true ;;
+              esac
               ;;
             *)
-              echo "::error::verdict inválido: $VERDICT"
-              gh pr edit "$PR" --add-label bot:blocked || true
-              exit 1
-              ;;
+              echo "::error::verdict inválido: $VERDICT"; exit 1 ;;
           esac
