@@ -1,7 +1,23 @@
 """AniList service exports, imported from their owner module on demand."""
 
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .anilist_service import (
+        AniListDiscoveryResult,
+        auto_discover_anilist_id,
+        clear_discovery_cache,
+        discover_anilist_info,
+        get_anilist_id_from_title,
+        get_anilist_id_with_interactive_fallback,
+        get_anilist_metadata,
+        get_scraper_cache,
+        offer_sequel_and_continue,
+        set_scraper_cache,
+        sync_anilist_progress,
+    )
+    from .client import AniListClient, get_anilist_client
 
 __all__ = [
     "AniListClient",
