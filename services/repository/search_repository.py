@@ -1,7 +1,6 @@
 """Search repository for anime search and deduplication across sources."""
 
 import time
-import re
 import threading
 from collections import defaultdict
 from os import cpu_count
@@ -9,7 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from models.config import settings
-from models.anime import SearchResults, SearchMetadata, AnimeSearchResult
+from models.anime import SearchResults, AnimeSearchResult
 from scrapers.core.search_deadline import (
     SearchDeadlineExceeded,
     current_search_deadline,
@@ -19,13 +18,16 @@ from services.repository.search_budget import budget_exhausted, within_search_bu
 from services.repository.source_priority import order_sources, record_source_failure
 from utils.title_normalization import (
     dedup_signature,
-    get_compact_normalized_title_key,
     normalize_search_cache_key,
     normalize_title_for_dedup,
     signatures_merge,
 )
 from utils.logging import get_logger
-from utils.title_utils import normalize_title_for_filter
+
+from services.repository.search_repository_ranking import (
+    SearchRankingMixin as SearchRepositoryRankingMixin,
+)
+from services.repository.search_repository_readers import SearchRepositoryReadersMixin
 
 __all__ = ["SearchRepository"]
 
@@ -56,7 +58,7 @@ class _SearchState:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
-class SearchRepository:
+class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixin):
     """Singleton repository for anime search and deduplication.
 
     Handles:
@@ -180,156 +182,6 @@ class SearchRepository:
 
         ranked = self._rank_search_results(results, query)
         return SearchResults(query=query, results=tuple(ranked), metadata=dict(state.metadata))
-
-    @staticmethod
-    def _strip_dublado(text: str) -> str:
-        return text.replace(" dublado ", " ").replace(" dublado", "").replace("dublado ", "")
-
-    @staticmethod
-    def _normalize_for_similarity(text: str) -> str:
-        text = SearchRepository._normalize_for_filter(text)
-        return get_compact_normalized_title_key(SearchRepository._strip_dublado(text))
-
-    @staticmethod
-    def _normalize_words_for_similarity(text: str) -> list[str]:
-        text = SearchRepository._normalize_for_filter(text)
-        return SearchRepository._strip_dublado(text).split()
-
-    @staticmethod
-    def _contains_word_sequence(haystack: list[str], needle: list[str]) -> bool:
-        if not needle:
-            return True
-        it = iter(haystack)
-        return all(any(word == candidate for candidate in it) for word in needle)
-
-    @staticmethod
-    def _extract_numeric_tokens(text: str) -> list[str]:
-        return re.findall(r"\d+", text)
-
-    @staticmethod
-    def _extract_result_title(result) -> str:
-        return result.title if hasattr(result, "title") else result[1]
-
-    @staticmethod
-    def _title_features(title: str) -> tuple[str, str, list[str]]:
-        norm = SearchRepository._normalize_for_filter(title)
-        compact = SearchRepository._normalize_for_similarity(title)
-        words = SearchRepository._normalize_words_for_similarity(title)
-        return norm, compact, words
-
-    @staticmethod
-    def _fuzz_score(norm_a: str, compact_a: str, norm_b: str, compact_b: str) -> int:
-        from thefuzz import fuzz
-
-        return max(
-            fuzz.ratio(norm_a, norm_b),
-            fuzz.partial_ratio(norm_a, norm_b),
-            fuzz.token_sort_ratio(norm_a, norm_b),
-            fuzz.ratio(compact_a, compact_b),
-        )
-
-    @staticmethod
-    def _apply_word_count_adjustment(score: int, title_words: list, ref_words: list) -> int:
-        if len(title_words) < len(ref_words):
-            if title_words == ref_words[: len(title_words)]:
-                return 0
-            return max(0, score - 50)
-        elif len(title_words) > len(ref_words):
-            return min(100, score + min(30, (len(title_words) - len(ref_words)) * 5))
-        return score
-
-    @staticmethod
-    def _rank_search_results(
-        results: list[AnimeSearchResult], query: str
-    ) -> list[AnimeSearchResult]:
-        """Rank search results by similarity to query."""
-        norm_query, compact_query, query_words = SearchRepository._title_features(query)
-
-        scored = []
-        for result in results:
-            title = SearchRepository._extract_result_title(result)
-            norm_title, compact_title, title_words = SearchRepository._title_features(title)
-
-            score = SearchRepository._fuzz_score(
-                norm_query, compact_query, norm_title, compact_title
-            )
-
-            if query_words and title_words[: len(query_words)] == query_words:
-                score = min(100, score + 45)
-            elif query_words and all(w in title_words for w in query_words):
-                score = min(100, score + 25)
-            elif norm_query in norm_title:
-                score = min(100, score + 15)
-            elif compact_query in compact_title:
-                score = min(100, score + 10)
-
-            score = SearchRepository._apply_word_count_adjustment(score, title_words, query_words)
-            is_prefix = int(bool(query_words and title_words[: len(query_words)] == query_words))
-            scored.append((result, score, is_prefix, len(title_words), title))
-
-        scored.sort(key=lambda x: (-x[1], -x[2], x[3], x[4]))
-        return [x[0] for x in scored]
-
-    @staticmethod
-    def _rank_search_results_with_reference(
-        results: list[AnimeSearchResult | tuple[str, str]], reference_title: str
-    ) -> list[AnimeSearchResult | tuple[str, str]]:
-        """Rank results using a canonical reference title."""
-        reference_title = reference_title.split(" / ")[0]
-        ref_norm, ref_compact, ref_words = SearchRepository._title_features(reference_title)
-        ref_numbers = SearchRepository._extract_numeric_tokens(reference_title)
-
-        scored = []
-        for result in results:
-            title = SearchRepository._extract_result_title(result)
-            norm_title, compact_title, title_words = SearchRepository._title_features(title)
-            title_numbers = SearchRepository._extract_numeric_tokens(title)
-
-            score = SearchRepository._fuzz_score(ref_norm, ref_compact, norm_title, compact_title)
-
-            if ref_words and title_words[: len(ref_words)] == ref_words:
-                score = min(100, score + 40)
-            elif ref_norm in norm_title:
-                score = min(100, score + 20)
-            elif ref_compact in compact_title:
-                score = min(100, score + 10)
-
-            if SearchRepository._contains_word_sequence(title_words, ref_words):
-                score = min(100, score + 25)
-            else:
-                score = max(0, score - 25)
-
-            if ref_numbers:
-                if all(n in title_numbers for n in ref_numbers):
-                    score = min(100, score + 25)
-                elif any(n in title_numbers for n in ref_numbers):
-                    score = min(100, score + 10)
-                else:
-                    score = max(0, score - 15)
-
-            score = SearchRepository._apply_word_count_adjustment(score, title_words, ref_words)
-            scored.append((result, score, len(title_words), title))
-
-        scored.sort(key=lambda x: (-x[1], x[2], x[3]))
-        return [x[0] for x in scored]
-
-    @staticmethod
-    def _normalize_for_filter(text: str) -> str:
-        return normalize_title_for_filter(text)
-
-    @staticmethod
-    def _matches_filter_query(title: str, filter_by_query: str) -> bool:
-        query_norm = SearchRepository._normalize_for_filter(filter_by_query)
-        title_norm = SearchRepository._normalize_for_filter(title)
-        query_compact = get_compact_normalized_title_key(query_norm)
-        title_compact = get_compact_normalized_title_key(title_norm)
-        query_words = query_norm.split()
-        title_words = title_norm.split()
-        return (
-            query_norm in title_norm
-            or query_compact in title_compact
-            or all(w in title_words for w in query_words)
-        )
 
     def _sorted_sources(self, query: str) -> list[tuple]:
         """Start likely working providers first, keeping all others as fallback."""
@@ -660,117 +512,4 @@ class SearchRepository:
         state.populated = True
         result = self._build_search_results(query, state)
         self._publish_state(state)
-        return result
-
-    def get_search_metadata(self, search_results: SearchResults | None = None) -> SearchMetadata:
-        """Get metadata about the last search performed."""
-        metadata = (
-            search_results.metadata if search_results is not None else self._last_search_metadata
-        )
-        if not metadata:
-            return SearchMetadata(
-                original_query=None,
-                used_query=None,
-                used_words=None,
-                total_words=None,
-                min_words=None,
-                variant_tested=None,
-                variant_index=None,
-                total_variants=None,
-                source=None,
-                timed_out_sources=[],
-            )
-        return SearchMetadata.model_validate(metadata)
-
-    def _warn_if_unpopulated(self, reader_name: str) -> None:
-        """Log a WARNING when a reader runs before any population step.
-
-        Makes the previously-silent out-of-order case observable. Only fires when
-        no population step has run AND no results exist; a search that ran but
-        found nothing sets ``_populated`` and is therefore not flagged.
-        """
-        if not self._populated and not self.anime_to_urls:
-            logger.warning(
-                f"{reader_name}() called before any search/add/cache-load populated "
-                "results; returning empty list. Ensure a population step "
-                "(search_anime/add_anime/load_from_cache) runs first."
-            )
-
-    def get_anime_titles(
-        self,
-        filter_by_query: str | None = None,
-        min_score: int | None = None,
-        search_results: SearchResults | None = None,
-    ) -> list[str]:
-        """Get anime titles, optionally filtered by exact match to query.
-
-        Args:
-            min_score: Ignored (kept for API compatibility)
-        """
-        state = self._visible_state
-        if search_results is None:
-            self._warn_if_unpopulated("get_anime_titles")
-        titles = (
-            search_results.get_anime_titles()
-            if search_results is not None
-            else list(state.anime_to_urls.keys())
-        )
-        if not filter_by_query:
-            return sorted(titles)
-        query_lower = filter_by_query.lower()
-        return sorted(title for title in titles if query_lower in title.lower())
-
-    def get_anime_titles_with_sources(
-        self,
-        filter_by_query: str | None = None,
-        original_query: str | None = None,
-        anilist_results: list | None = None,
-        search_results: SearchResults | None = None,
-    ) -> list[str]:
-        """Get anime titles with source indicators, ranked by relevance.
-
-        Format: "Anime Title [source1, source2]"
-        """
-        state = self._visible_state
-        if search_results is None:
-            self._warn_if_unpopulated("get_anime_titles_with_sources")
-        result_items = search_results.results if search_results is not None else None
-        titles = (
-            [anime.title for anime in result_items]
-            if result_items is not None
-            else list(state.anime_to_urls.keys())
-        )
-
-        if filter_by_query:
-            titles = [
-                t for t in titles if SearchRepository._matches_filter_query(t, filter_by_query)
-            ]
-
-        result = []
-        for title in titles:
-            source_entries = (
-                next((anime.sources for anime in result_items if anime.title == title), ())
-                if result_items is not None
-                else state.anime_to_urls[title]
-            )
-            sources = {src for _, src, _ in source_entries if src != "cache"}
-            sources_str = ", ".join(sorted(sources)) if sources else "cached"
-            result.append((f"{title} [{sources_str}]", title))
-
-        if anilist_results:
-            result = [
-                item[0]
-                for item in self._rank_search_results_with_reference(
-                    result, anilist_results[0].title
-                )
-            ]
-        elif original_query and " / " in original_query:
-            result = [
-                item[0] for item in self._rank_search_results_with_reference(result, original_query)
-            ]
-        elif original_query:
-            result = [item[0] for item in self._rank_search_results(result, original_query)]
-        else:
-            result = [item[0] for item in sorted(result, key=lambda x: x[1])]
-
         return result
