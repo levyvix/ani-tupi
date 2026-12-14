@@ -1,7 +1,36 @@
 """Anime service exports, imported from their owning module on demand."""
 
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from services.anilist.anilist_service import AniListDiscoveryResult, discover_anilist_info
+    from utils.title_normalization import normalize_anime_title
+
+    from .anilist_integration import anilist_anime_flow, offer_sequel_and_continue
+    from .anime_persistence import (
+        load_anilist_mapping,
+        load_anilist_search_title,
+        save_anilist_mapping,
+    )
+    from .episode_service import get_next_episode_context
+    from .playback_service import (
+        EpisodePlaybackResult,
+        PlaybackContext,
+        get_episode_url_and_source,
+        navigate_episodes,
+        prepare_playback_from_history,
+        prepare_playback_from_search,
+        sync_progress_to_anilist,
+    )
+    from .progress_service import (
+        EpisodeProgressInfo,
+        ProgressContext,
+        calculate_watch_context,
+        get_episode_progress_info,
+    )
+    from .search_service import search_anime_flow
+    from .source_management import switch_anime_source
 
 __all__ = [
     "normalize_anime_title",
