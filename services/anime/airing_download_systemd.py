@@ -13,9 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from models.config import get_data_path, get_user_config_path, settings
+from utils.logging import get_logger
 
 from .airing_download_cron import AiringDownloadConfigStore, AiringDownloadLauncher, CronError
 from .airing_download_scheduler import AiringDownloadSettings
+
+logger = get_logger(__name__)
 
 __all__ = [
     "AiringDownloadSystemd",
@@ -148,12 +151,20 @@ class AiringDownloadSystemd:
         except CronError as exc:
             self._restore_managed_files(previous_files)
             raise SystemdError(str(exc)) from exc
-        except Exception:
+        except Exception as exc:
+            logger.exception(
+                "Failed to install airing download systemd timer; restoring managed files: %r",
+                exc,
+            )
             self._restore_managed_files(previous_files)
             try:
                 self._systemctl(systemctl, "daemon-reload")
-            except (OSError, SystemdError):
-                pass
+            except (OSError, SystemdError) as reload_error:
+                logger.warning(
+                    "Failed to reload systemd after rollback: %r",
+                    reload_error,
+                    exc_info=True,
+                )
             raise
 
     def remove(self) -> SystemdStatus:

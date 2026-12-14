@@ -508,8 +508,13 @@ def save_history_from_event(
                 history_data = _history_store.load({})
                 if anime_title in history_data:
                     anilist_id = HistoryEntry.from_list(history_data[anime_title]).anilist_id
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Could not read history to recover AniList ID for '%s': %r",
+                    anime_title,
+                    exc,
+                    exc_info=True,
+                )
 
     save_history(anime_title, episode_idx, anilist_id, source, total_episodes)
     logger.info(f"Saved history for '{anime_title}' Ep {episode_idx + 1} (action: {action})")
@@ -544,8 +549,14 @@ def save_history_from_event(
                     logger.info(f"Synced progress to AniList: Ep {episode_number}")
                 else:
                     logger.warning(f"Failed to sync progress to AniList for Ep {episode_number}")
-            except Exception as e:
-                logger.error(f"Error syncing with AniList: {e}")
+            except Exception as exc:
+                logger.warning(
+                    "Error syncing '%s' episode %d with AniList: %r",
+                    anime_title,
+                    episode_idx + 1,
+                    exc,
+                    exc_info=True,
+                )
 
 
 def reset_history(anime: str) -> None:

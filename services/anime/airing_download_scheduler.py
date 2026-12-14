@@ -247,8 +247,12 @@ class AiringDownloadScheduler:
             )
             try:
                 self._append_log("cycle skipped: another run is active")
-            except Exception:
-                logger.exception("Could not log skipped airing monitor cycle")
+            except Exception as exc:
+                logger.warning(
+                    "Could not log skipped airing monitor cycle: %r",
+                    exc,
+                    exc_info=True,
+                )
             return result
 
         try:
@@ -256,6 +260,11 @@ class AiringDownloadScheduler:
             try:
                 self._write_state(result)
             except Exception as exc:
+                logger.exception(
+                    "Failed to persist airing monitor cycle state to %s: %r",
+                    self.state_path,
+                    exc,
+                )
                 error = f"Falha ao persistir estado do ciclo: {_safe_error(exc)}"
                 result = CycleResult(
                     exit_code=1,
@@ -268,8 +277,13 @@ class AiringDownloadScheduler:
                 )
                 try:
                     self._append_log(f"cycle state persistence failed: {_safe_error(exc)}")
-                except Exception:
-                    logger.exception("Could not log airing monitor state persistence failure")
+                except Exception as log_exc:
+                    logger.warning(
+                        "Could not log airing monitor state persistence failure to %s: %r",
+                        self.log_path,
+                        log_exc,
+                        exc_info=True,
+                    )
             return result
         finally:
             lock.release()
@@ -315,6 +329,10 @@ class AiringDownloadScheduler:
                 entries[anime_id] = entry
         except Exception as exc:  # one cycle must terminate cleanly and observably
             error = _safe_error(exc)
+            logger.exception(
+                "Airing monitor cycle failed before anime processing: %s",
+                error,
+            )
             self._append_log(f"cycle failed before anime processing: {error}")
             return CycleResult(1, "failed", started_at, _now(), error=error)
 
@@ -337,12 +355,32 @@ class AiringDownloadScheduler:
             ) as progress,
             ThreadPoolExecutor(max_workers=workers) as pool,
         ):
-            futures = [
-                pool.submit(self._process_entry, anime_id, entry)
+            future_to_entry = {
+                pool.submit(self._process_entry, anime_id, entry): (anime_id, entry)
                 for anime_id, entry in entries.items()
-            ]
+            }
+            futures = list(future_to_entry)
+            records: dict[Any, dict[str, Any]] = {}
             for future in as_completed(futures):
-                record = future.result()
+                anime_id, entry = future_to_entry[future]
+                try:
+                    record = future.result()
+                except Exception as exc:
+                    logger.exception(
+                        "Airing monitor worker raised unexpectedly for anime %s: %r",
+                        anime_id,
+                        exc,
+                    )
+                    error = _safe_error(exc)
+                    record = {
+                        "anilist_id": anime_id,
+                        "title": str(_value(entry, "title", "Desconhecido")),
+                        "status": "failed",
+                        "reason": "processing_error",
+                        "error": error,
+                        "failed": 1,
+                    }
+                records[future] = record
                 if record.get("error"):
                     self._append_log(f"anime {record['anilist_id']} failed: {record['error']}")
                 progress.set_postfix_str(
@@ -351,7 +389,7 @@ class AiringDownloadScheduler:
                 )
                 progress.update(1)
             # Keep status deterministic regardless of completion order.
-            animes = [future.result() for future in futures]
+            animes = [records[future] for future in futures]
 
         failed = any(item.get("status") == "failed" for item in animes)
         result = CycleResult(
@@ -390,6 +428,12 @@ class AiringDownloadScheduler:
             )
             record.update(self._process_anime(entry, binding, str(title)))
         except Exception as exc:
+            logger.exception(
+                "Airing monitor failed processing anime %s (%s): %s",
+                anilist_id,
+                title,
+                _safe_error(exc),
+            )
             record.update(
                 status="failed", reason="processing_error", error=_safe_error(exc), failed=1
             )

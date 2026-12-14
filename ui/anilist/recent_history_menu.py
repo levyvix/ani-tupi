@@ -58,7 +58,8 @@ def show_recent_history() -> None:
             logger.info("\n📂 Nenhum histórico encontrado")
             input("\nPressione Enter para voltar...")
             return
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Erro ao carregar histórico de %s: %r", history_file, exc, exc_info=True)
             logger.info("\n❌ Erro ao carregar histórico")
             input("\nPressione Enter para voltar...")
             return

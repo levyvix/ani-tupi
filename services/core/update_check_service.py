@@ -134,8 +134,13 @@ class UpdateCheckService:
             with self.state_path.open() as f:
                 data = json.load(f)
             return UpdateCheckState.model_validate(data)
-        except Exception as exc:
-            logger.debug(f"Update-check cache load failed: {exc}")
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Update-check cache load failed for %s: %r",
+                self.state_path,
+                exc,
+                exc_info=True,
+            )
             return None
 
     def _save_state(self, state: UpdateCheckState) -> None:
@@ -143,8 +148,13 @@ class UpdateCheckService:
             from services.anime.download_catalog import atomic_write_json
 
             atomic_write_json(self.state_path, state.model_dump(mode="json"))
-        except Exception as exc:
-            logger.debug(f"Update-check cache save failed: {exc}")
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning(
+                "Update-check cache save failed for %s: %r",
+                self.state_path,
+                exc,
+                exc_info=True,
+            )
 
     def _fetch_latest_version(self) -> str | None:
         try:
@@ -191,8 +201,13 @@ class UpdateCheckService:
                 return normalized
         except importlib.metadata.PackageNotFoundError:
             pass
-        except Exception as exc:
-            logger.debug(f"Unable to read installed package version: {exc}")
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Unable to read installed package version for %s: %r",
+                self.package_name,
+                exc,
+                exc_info=True,
+            )
 
         pyproject_version = self._read_version_from_pyproject()
         if pyproject_version:
@@ -212,8 +227,13 @@ class UpdateCheckService:
             raw_version = project_data.get("version")
             if isinstance(raw_version, str):
                 return self._normalize_version(raw_version)
-        except Exception as exc:
-            logger.debug(f"Unable to read version from pyproject.toml: {exc}")
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Unable to read version from %s: %r",
+                pyproject_path,
+                exc,
+                exc_info=True,
+            )
 
         return None
 

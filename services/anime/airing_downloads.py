@@ -241,7 +241,12 @@ class AiringDownloadsService:
         try:
             search_results = search_anime(binding.title, verbose=False)
         except Exception as exc:
-            logger.info("Busca de fontes indisponível para %s: %s", binding.title, exc)
+            logger.warning(
+                "Busca de fontes indisponível para %s: %r",
+                binding.title,
+                exc,
+                exc_info=True,
+            )
             return binding
 
         repository_title = next(
@@ -286,7 +291,12 @@ class AiringDownloadsService:
             try:
                 save_binding(anilist_id, refreshed)
             except Exception as exc:
-                logger.info("Não foi possível atualizar fontes de %s: %s", binding.title, exc)
+                logger.warning(
+                    "Não foi possível atualizar fontes de %s: %r",
+                    binding.title,
+                    exc,
+                    exc_info=True,
+                )
         return refreshed
 
     def fetch_source_episodes(self, binding: AiringSourceBinding) -> list[Any]:
@@ -298,6 +308,13 @@ class AiringDownloadsService:
         try:
             batches = plugin.search_episodes(binding.title, binding.anime_url, binding.params)
         except Exception as exc:
+            logger.warning(
+                "Source %r failed to list episodes for %r: %r",
+                binding.source,
+                binding.title,
+                exc,
+                exc_info=True,
+            )
             raise AiringDownloadSelectionError(
                 f"source {binding.source!r} failed to list episodes: {exc}"
             ) from exc

@@ -343,8 +343,6 @@ def incremental_search_anime(
                     current_results = state.get_current().results
                     break
                 raise
-            except Exception:
-                raise
 
         else:
             # Subsequent iterations: filter base results instead of re-searching
@@ -459,9 +457,6 @@ def incremental_search_anime(
                     current_results = state.get_current().results
                     break
                 raise
-            except Exception:
-                raise
-
             # Check stopping condition only when results exist. Empty prefixes
             # continue through the query so later words can match the title.
             if current_results and len(current_results) <= INCREMENTAL_SEARCH_MAX_RESULTS:
@@ -884,7 +879,14 @@ def search_anime_flow(args):
                     season_episodes = rep.get_episode_list(selected_anime, season=season)
                     ep_count = len(season_episodes)
                     season_options.append((season, f"🎬 Estação {season} ({ep_count} episódios)"))
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "Não foi possível contar episódios de '%s' na estação %s: %r",
+                        selected_anime,
+                        season,
+                        exc,
+                        exc_info=True,
+                    )
                     season_options.append((season, f"🎬 Estação {season}"))
 
             season_options_display = [opt[1] for opt in season_options]

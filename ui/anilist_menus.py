@@ -144,9 +144,14 @@ def _get_episode_count(anime_id: int, media_episodes: int | None) -> int | None:
             # Cache the result (7 days TTL = 604800 seconds)
             cache.set(cache_key, anime_details.episodes, ttl=604800)
             return anime_details.episodes
-    except Exception:
+    except Exception as exc:
         # If API call fails, we'll return None and keep "?" fallback
-        pass
+        logger.warning(
+            "Failed to fetch episode count for anime_id=%s: %r",
+            anime_id,
+            exc,
+            exc_info=True,
+        )
 
     # Truly unknown episode count
     return None

@@ -394,6 +394,12 @@ def fetch_html(
     except SearchDeadlineExceeded:
         raise
     except Exception as exc:
+        logger.debug(
+            "Selenium fetch failed for %s: %r",
+            url,
+            exc,
+            exc_info=True,
+        )
         body = ""
         reason = type(exc).__name__
 

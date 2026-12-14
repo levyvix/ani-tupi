@@ -49,8 +49,13 @@ class MangaDex:
         except _NETWORK_ERRORS as exc:
             logger.warning(f"MangaDex search_manga network error for '{query}': {exc}")
             return []
-        except Exception as exc:
-            logger.debug(f"MangaDex search_manga failed for '{query}': {exc}")
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning(
+                "MangaDex search_manga failed for '%s': %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             return []
 
         if not data.get("data"):
@@ -160,8 +165,13 @@ class MangaDex:
         except _NETWORK_ERRORS as exc:
             logger.warning(f"MangaDex get_chapters network error for '{manga_id}': {exc}")
             return []
-        except Exception as exc:
-            logger.debug(f"MangaDex get_chapters failed for '{manga_id}': {exc}")
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning(
+                "MangaDex get_chapters failed for '%s': %r",
+                manga_id,
+                exc,
+                exc_info=True,
+            )
             return []
 
     def get_chapter_pages(self, chapter_id: str, chapter_url: str) -> list[str]:
@@ -192,8 +202,13 @@ class MangaDex:
         except _NETWORK_ERRORS as exc:
             logger.warning(f"MangaDex get_chapter_pages network error for '{chapter_id}': {exc}")
             return []
-        except Exception as exc:
-            logger.debug(f"MangaDex get_chapter_pages failed for '{chapter_id}': {exc}")
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            logger.warning(
+                "MangaDex get_chapter_pages failed for '%s': %r",
+                chapter_id,
+                exc,
+                exc_info=True,
+            )
             return []
 
     @staticmethod

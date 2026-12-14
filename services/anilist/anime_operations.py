@@ -660,6 +660,11 @@ class AnimeOperationsMixin(ClientOperationsRequired):  # type: ignore[misc]
                     {},
                 )
             except Exception as exc:
+                logger.warning(
+                    "Failed to authenticate AniList viewer for airing monitor: %r",
+                    exc,
+                    exc_info=True,
+                )
                 return AiringWatchQueryResult([], "api", str(exc))
             viewer = viewer_result.get("Viewer") if viewer_result else None
             if isinstance(viewer, dict) and isinstance(viewer.get("id"), int):
@@ -731,7 +736,11 @@ class AnimeOperationsMixin(ClientOperationsRequired):  # type: ignore[misc]
                     entries.append(entry)
             return AiringWatchQueryResult(entries)
         except Exception as exc:
-            logger.warning("Failed to query AniList Watching airing entries: %s", exc)
+            logger.warning(
+                "Failed to query AniList Watching airing entries: %s",
+                exc,
+                exc_info=True,
+            )
             message = str(exc)
             lowered = message.lower()
             auth_markers = ("unauthorized", "forbidden", "invalid token", "not authorized")

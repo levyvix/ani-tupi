@@ -104,7 +104,13 @@ def atomic_write_json(path: Path, value: object) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary_path, path)
-    except Exception:
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning(
+            "Failed to atomically write %s: %r",
+            path,
+            exc,
+            exc_info=True,
+        )
         try:
             temporary_path.unlink()
         except OSError:

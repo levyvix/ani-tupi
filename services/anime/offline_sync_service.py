@@ -73,8 +73,13 @@ def _load_queue() -> OfflineSyncQueue:
         with open(queue_path) as f:
             data = json.load(f)
             return OfflineSyncQueue.model_validate(data)
-    except Exception as e:
-        logger.error(f"Failed to load offline sync queue: {e}")
+    except (OSError, ValueError, TypeError) as exc:
+        logger.error(
+            "Failed to load offline sync queue %s: %r",
+            queue_path,
+            exc,
+            exc_info=True,
+        )
         return OfflineSyncQueue()
 
 
@@ -90,8 +95,13 @@ def _save_queue(queue: OfflineSyncQueue) -> None:
 
         atomic_write_json(queue_path, queue.model_dump(mode="json"))
         logger.debug(f"Saved offline sync queue: {queue_path}")
-    except Exception as e:
-        logger.error(f"Failed to save offline sync queue: {e}")
+    except (OSError, TypeError, ValueError) as exc:
+        logger.error(
+            "Failed to save offline sync queue %s: %r",
+            queue_path,
+            exc,
+            exc_info=True,
+        )
 
 
 def _classify_error(exception: Exception | None) -> bool:
@@ -318,9 +328,13 @@ def retry_offline_syncs() -> dict[str, int]:
                             logger.info(
                                 f"🗑️  Deleted {entry.anime_title} ep {entry.episode_number} after sync"
                             )
-                    except Exception as e:
+                    except Exception as exc:
                         logger.error(
-                            f"Failed to delete {entry.anime_title} ep {entry.episode_number}: {e}"
+                            "Failed to delete %s ep %s after offline sync: %r",
+                            entry.anime_title,
+                            entry.episode_number,
+                            exc,
+                            exc_info=True,
                         )
 
                 # Don't keep this entry (sync successful)
@@ -343,14 +357,19 @@ def retry_offline_syncs() -> dict[str, int]:
                     f"Check logs above for error details."
                 )
 
-        except Exception as e:
+        except Exception as exc:
             # Exception during sync, increment retry counter
             entry.retry_count += 1
-            entry.last_error = str(e)
+            entry.last_error = str(exc)
             failed_count += 1
             entries_to_keep.append(entry)
             logger.error(
-                f"❌ Exception during offline sync for {entry.anime_title} ep {entry.episode_number}: {e}"
+                "❌ Exception during offline sync for %s ep %s (anime_id=%s): %r",
+                entry.anime_title,
+                entry.episode_number,
+                entry.anilist_id,
+                exc,
+                exc_info=True,
             )
 
     _merge_retries(queue, entries_to_keep, failed_entries)

@@ -332,11 +332,16 @@ def _expand_catalogs(catalogs: list[tuple[str, str, str]]) -> list[AnimeMetadata
             executor.submit(context.run, _metadata_from_catalog, *catalog)
             for context, catalog in zip((copy_context() for _ in catalogs), catalogs, strict=True)
         ]
-        for future in futures:
+        for future, catalog in zip(futures, catalogs, strict=True):
             try:
                 results.extend(future.result())
             except Exception as exc:
-                logger.debug(f"Otakulogia catalogue expansion failed: {exc}")
+                logger.warning(
+                    "Otakulogia catalogue expansion failed for %r: %r",
+                    catalog,
+                    exc,
+                    exc_info=True,
+                )
     return results
 
 
@@ -349,7 +354,13 @@ def _metadata_from_catalog(cid: str, slug: str, title: str) -> list[AnimeMetadat
     try:
         data = _gql(ANIME_SEASONS_QUERY, {"upstreamCid": int(cid)})
     except Exception as exc:
-        logger.debug(f"Otakulogia season lookup failed for cid {cid}: {exc}")
+        logger.warning(
+            "Otakulogia season lookup failed for cid %s (%s): %r",
+            cid,
+            title,
+            exc,
+            exc_info=True,
+        )
         return [_flat_entry(cid, slug, title)]
 
     catalog = (data or {}).get("animeCatalogDetail")
@@ -524,6 +535,7 @@ class Otakulogia:
             if not stored:
                 raise ValueError(f"Nenhuma fonte reproduzível para {video_id}")
         except Exception as exc:
+            logger.debug("Otakulogia extraction failed for %s: %r", url, exc, exc_info=True)
             raise type(exc)(f"Otakulogia: {exc}") from exc
 
 

@@ -53,7 +53,13 @@ def _discover_anilist_id(selected_title: str) -> int | None:
             history_store = JSONStore(history_path / "history.json")
             history_data = history_store.load({})
             is_first_watched = selected_title not in history_data
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning(
+                "Could not read history before AniList discovery for '%s': %r",
+                selected_title,
+                exc,
+                exc_info=True,
+            )
             is_first_watched = True
 
         if is_first_watched:
@@ -65,8 +71,13 @@ def _discover_anilist_id(selected_title: str) -> int | None:
         else:
             # Standard discovery (use cached result if available)
             anilist_id = get_anilist_id_from_title(selected_title)
-    except Exception:
-        pass  # Discovery failure is silent - proceed without AniList ID
+    except Exception as exc:
+        logger.warning(
+            "AniList discovery failed for local anime '%s'; continuing without ID: %r",
+            selected_title,
+            exc,
+            exc_info=True,
+        )
 
     return anilist_id
 
@@ -203,7 +214,13 @@ def _delete_downloaded_episode(
         else:
             deleted = service.delete_episode(anime_title, episode_num, anilist_id=anilist_id)
     except Exception as exc:
-        logger.warning(f"⚠️  Erro ao apagar episódio: {exc}")
+        logger.warning(
+            "⚠️  Erro ao apagar episódio %s de '%s': %r",
+            episode_num,
+            anime_title,
+            exc,
+            exc_info=True,
+        )
         return
 
     if deleted:

@@ -47,7 +47,7 @@ def create_pdf_from_images(
             with Image.open(img_path) as img:
                 img.verify()  # Verify it's a valid image
             valid_images.append(img_path)
-        except (OSError, UnidentifiedImageError, Exception):
+        except (OSError, UnidentifiedImageError, ValueError, SyntaxError):
             # Skip invalid files (HTML errors, corrupted files, etc.)
             continue
 
@@ -63,8 +63,8 @@ def create_pdf_from_images(
         first_image = None
         try:
             first_image = Image.open(images[0]).convert("RGB")
-        except Exception as e:
-            warnings.warn(f"Skipping bad page {images[0]}: {e}", stacklevel=2)
+        except (OSError, UnidentifiedImageError, ValueError, SyntaxError) as exc:
+            warnings.warn(f"Skipping bad page {images[0]}: {exc}", stacklevel=2)
 
         if first_image is None:
             msg = f"No valid images could be processed in {image_dir}"
@@ -76,8 +76,8 @@ def create_pdf_from_images(
             try:
                 img = Image.open(img_path).convert("RGB")
                 other_images.append(img)
-            except Exception as e:
-                warnings.warn(f"Skipping bad page {img_path}: {e}", stacklevel=2)
+            except (OSError, UnidentifiedImageError, ValueError, SyntaxError) as exc:
+                warnings.warn(f"Skipping bad page {img_path}: {exc}", stacklevel=2)
                 continue
 
         # Save as multi-page PDF with compression

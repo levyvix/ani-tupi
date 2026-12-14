@@ -2,6 +2,9 @@
 
 from models.config import settings
 from services.repository import rep
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 def get_all_available_plugins() -> list[str]:
@@ -14,8 +17,13 @@ def get_all_available_plugins() -> list[str]:
 
     try:
         return discover_plugin_names()
-    except Exception:
+    except Exception as exc:
         # Fallback: get from repository if directory scan fails
+        logger.warning(
+            "Failed to discover scraper plugins from disk; using active sources: %r",
+            exc,
+            exc_info=True,
+        )
         return sorted(rep.get_active_sources())
 
 
