@@ -127,12 +127,12 @@ pelo Git; mantenha-os fora de commits. `prototypes/` também é um artefato loca
 não versionado, mas não está no `.gitignore` — evite commitar seu conteúdo ou
 remova-o quando não estiver em uso.
 
-Branches remotas já mergeadas ou com PRs fechados devem ser podadas por quem
+Branches remotas já mergeadas ou com PRs fechados podem ser podadas por quem
 tem permissão no repositório remoto, depois de confirmar com
 `gh pr list --state open` que nenhum PR aberto depende delas (por exemplo,
-`git push origin --delete <branch>` e `git remote prune origin`). Essa limpeza
-não é feita por um PR e pode ser automatizada com a opção "Automatically delete
-head branches" do GitHub.
+`git push origin --delete <branch>` e `git remote prune origin`). A opção
+"Automatically delete head branches" do GitHub pode automatizar limpezas
+futuras.
 
 ```bash
 just check               # Lint, tipos, dependências e código morto
