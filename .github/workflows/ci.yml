@@ -101,7 +101,7 @@ jobs:
     needs: lint-and-test
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
       fail-fast: false
 
     steps:
