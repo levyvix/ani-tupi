@@ -120,6 +120,12 @@ Fontes de mangá têm outro contrato: consulte `manga_scrapers/loader.py`
 
 ## Comandos de desenvolvimento
 
+### Artefatos locais ignorados
+
+Diretórios como `openspec/` e `prototypes/` são artefatos locais de
+desenvolvimento e não fazem parte do repositório; mantenha-os ignorados pelo
+Git e fora de commits. O mesmo vale para arquivos `.coverage*` na raiz.
+
 ```bash
 just check               # Lint, tipos, dependências e código morto
 uv run --locked ruff format .  # Formata o código sem reescrever o lock
