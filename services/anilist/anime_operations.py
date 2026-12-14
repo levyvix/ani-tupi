@@ -374,3 +374,8 @@ class AnimeOperationsMixin(AnimeCatalogOperationsMixin):
                 "authentication" if any(marker in lowered for marker in auth_markers) else "api"
             )
             return AiringWatchQueryResult([], error_kind, message)
+
+    # Descriptive aliases keep the monitor API easy to discover without
+    # changing the legacy method's exception behavior.
+    get_airing_episodes_for_watching_result = get_watching_releasing_entries
+    get_current_releasing_watching = get_watching_releasing_entries

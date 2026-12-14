@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from typing import Any
 
-import httpx  # noqa: F401
 from models.config import settings
 from services.anilist.client import anilist_client
 from services.repository import rep

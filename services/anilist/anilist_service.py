@@ -1,4 +1,3 @@
-# ruff: noqa: F401  # compatibility patch points retained for extracted collaborators
 """AniList service layer - discovery, sequels, progress sync and scraper cache.
 
 Transport lives in ``services.anilist.client``; this module holds the business
@@ -11,23 +10,23 @@ Seções:
 - Sequências
 """
 
-import functools
-from dataclasses import dataclass
-
-from pydantic import ValidationError
-from thefuzz import fuzz
-
 from models.config import settings
-from services.repository.episode_cache import cached_anilist_id, episode_ttl, ttl_for_status
-from models.models import AniListAnime, AniListSearchResult, Status
+from services.repository.episode_cache import cached_anilist_id, episode_ttl
+from models.models import Status
 from services.anilist.client import anilist_client
 from services.core import ui_bridge
-from utils.cache import get_cache, clear_cache_by_prefix
+from utils.cache import get_cache
 from utils.logging import get_logger
-from utils.title_utils import normalize_title_for_search
 
-from services.anilist import anilist_discovery
-from services.anilist.anilist_discovery import AniListDiscoveryResult
+from services.anilist.anilist_discovery import (
+    AniListDiscoveryResult,
+    auto_discover_anilist_id,
+    clear_discovery_cache,
+    discover_anilist_info,
+    get_anilist_id_from_title,
+    get_anilist_id_with_interactive_fallback,
+    get_anilist_metadata,
+)
 
 __all__ = [
     "AniListDiscoveryResult",
@@ -44,36 +43,6 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-
-_SUBMODULES = (anilist_discovery,)
-
-
-def _sync_submodules() -> None:
-    """Propagate legacy module-level patch points into extracted collaborators."""
-    namespace = globals()
-    for module in _SUBMODULES:
-        for name in tuple(module.__dict__):
-            if not name.startswith("__") and name in namespace:
-                setattr(module, name, namespace[name])
-
-
-def _wrap(implementation):
-    @functools.wraps(implementation)
-    def wrapper(*args, **kwargs):
-        _sync_submodules()
-        return implementation(*args, **kwargs)
-
-    return wrapper
-
-
-auto_discover_anilist_id = _wrap(anilist_discovery.auto_discover_anilist_id)
-get_anilist_id_from_title = _wrap(anilist_discovery.get_anilist_id_from_title)
-get_anilist_id_with_interactive_fallback = _wrap(
-    anilist_discovery.get_anilist_id_with_interactive_fallback
-)
-clear_discovery_cache = _wrap(anilist_discovery.clear_discovery_cache)
-get_anilist_metadata = _wrap(anilist_discovery.get_anilist_metadata)
-discover_anilist_info = _wrap(anilist_discovery.discover_anilist_info)
 
 
 # === Cache de scraper indexado por AniList ===

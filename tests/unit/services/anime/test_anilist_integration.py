@@ -3,7 +3,7 @@
 import importlib
 from types import SimpleNamespace
 
-from services.anime.playback_service import PlaybackFallbackResult
+from services.anime.playback_fallback import PlaybackFallbackResult
 from utils.video_player import VideoPlaybackResult
 
 
@@ -20,7 +20,7 @@ def test_build_anilist_post_playback_options_middle_episode():
 
 def test_playback_loop_preserves_autoplay_between_episodes(monkeypatch):
     """The player carrying session state must be reused for auto-next episodes."""
-    mod = importlib.import_module("services.anime.anilist_integration")
+    mod = importlib.import_module("services.anime.anilist_playback_flow")
     players = []
     autoplay_states = []
 

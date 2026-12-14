@@ -17,35 +17,26 @@ Seções:
 - Fluxo de reprodução
 """
 
-import functools
 import json
 
-import httpx  # noqa: F401  # compatibility patch point
+import httpx
 
-from models.config import settings  # noqa: F401  # compatibility patch point
-from models.models import Status  # noqa: F401  # compatibility patch point
 from services.anilist.anilist_service import discover_anilist_info
-from services.anilist.client import anilist_client  # noqa: F401  # compatibility patch point
 from services.core.history_service import load_history
 from services.repository import rep
-from services.repository.source_priority import order_sources, record_playback  # noqa: F401
 from services.anime.local_anime_service import LocalAnimeService
 from utils.logging import get_logger
-from utils.video_player import VideoPlayer, VideoPlaybackResult  # noqa: F401
 
-from services.anime import (
-    playback_coordinator,
-    playback_fallback,
-    playback_models,
-    playback_navigation,
-    playback_sync,
-)
 from services.anime.playback_coordinator import PlaybackCoordinator, safe_plugin_call
 from services.anime.playback_fallback import (
     MPV_USER_ABORT_CODE,
     PlaybackFallbackResult,
+    play_episode_with_fallback,
+    probe_url_playable,
 )
 from services.anime.playback_models import EpisodePlaybackResult, PlaybackContext
+from services.anime.playback_navigation import build_episode_sources, navigate_episodes
+from services.anime.playback_sync import sync_progress_to_anilist
 
 __all__ = [
     # Coordenação de extração
@@ -69,42 +60,6 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-
-_SUBMODULES = (
-    playback_coordinator,
-    playback_fallback,
-    playback_models,
-    playback_navigation,
-    playback_sync,
-)
-
-
-def _sync_submodules() -> None:
-    """Propagate legacy module-level patch points into extracted collaborators."""
-    namespace = globals()
-    for module in _SUBMODULES:
-        for name in tuple(module.__dict__):
-            if not name.startswith("__") and name in namespace:
-                setattr(module, name, namespace[name])
-
-
-def _wrap(implementation):
-    @functools.wraps(implementation)
-    def wrapper(*args, **kwargs):
-        _sync_submodules()
-        return implementation(*args, **kwargs)
-
-    return wrapper
-
-
-play_episode_with_fallback = _wrap(playback_fallback.play_episode_with_fallback)
-_normalize_candidate_urls = playback_fallback.normalize_candidate_urls
-_MISSING_STATUSES = playback_fallback._MISSING_STATUSES
-probe_url_playable = _wrap(playback_fallback.probe_url_playable)
-navigate_episodes = _wrap(playback_navigation.navigate_episodes)
-build_episode_sources = _wrap(playback_navigation.build_episode_sources)
-sync_progress_to_anilist = _wrap(playback_sync.sync_progress_to_anilist)
-_validate_anilist_id = _wrap(playback_sync.validate_anilist_id)
 
 
 # =============================================================================

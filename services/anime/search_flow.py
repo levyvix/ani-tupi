@@ -1,4 +1,3 @@
-# ruff: noqa: F401  # compatibility patch points retained for extracted collaborators
 """Anime search service - incremental flow, filtering, ranking and state.
 
 Handles manual anime search with progressive word reduction, cache
@@ -13,33 +12,30 @@ Seções:
 - Fluxo de busca incremental
 """
 
-import functools
+from models.anime import SearchResults
+from services.core import ui_bridge
+from services.repository import rep
+from utils.logging import get_logger
 
-from models.config import settings
-from services.anime.search_state import IncrementalSearchState, SearchResultSet
+from services.anime import search_incremental, search_queries
+from services.anime.search_incremental import (
+    INCREMENTAL_SEARCH_MAX_RESULTS,
+    incremental_search_anime,
+)
+from services.anime.search_queries import (
+    contextual_incremental_search,
+    run_dual_contextual_search,
+)
+from services.anime.search_ranking import (
+    best_similarity_score_for_reference,
+    rank_anime_results_by_reference,
+)
 from services.anime.search_result_models import (
     ContextualSearchResults,
     DualSearchResults,
     ManualSearchSelection,
 )
-from services.anime.search_sources import ScraperSearchOutcome, perform_scraper_search
-from services.anime.search_selection import (
-    select_dual_search_results,
-    select_manual_search_results,
-)
-from services.anime.search_ranking import (
-    best_similarity_score_for_reference,
-    filter_anime_results,
-    rank_anime_results_by_reference,
-)
-from models.anime import AnimeTitleResolution, SearchResults
-from utils.title_normalization import normalize_anime_title
-from services.core import ui_bridge
-from services.repository import rep
-from services.repository.search_budget import budget_exhausted, within_search_budget
-from utils.logging import get_logger
-
-from services.anime import search_incremental, search_queries
+from services.anime.search_state import IncrementalSearchState, SearchResultSet
 
 __all__ = [
     "ContextualSearchResults",
@@ -57,50 +53,8 @@ __all__ = [
 ]
 
 _best_similarity_score_for_reference = best_similarity_score_for_reference
-_filter_anime_results = filter_anime_results
-INCREMENTAL_SEARCH_MAX_RESULTS = search_incremental.INCREMENTAL_SEARCH_MAX_RESULTS
 
 logger = get_logger(__name__)
-
-_SUBMODULES = (search_incremental, search_queries)
-
-
-def _sync_submodules() -> None:
-    """Propagate legacy module-level patch points into extracted collaborators."""
-    namespace = globals()
-    for module in _SUBMODULES:
-        for name in tuple(module.__dict__):
-            if not name.startswith("__") and name in namespace:
-                setattr(module, name, namespace[name])
-
-
-def _wrap(implementation):
-    @functools.wraps(implementation)
-    def wrapper(*args, **kwargs):
-        _sync_submodules()
-        return implementation(*args, **kwargs)
-
-    return wrapper
-
-
-_get_ranked_titles_with_sources = _wrap(search_incremental._get_ranked_titles_with_sources)
-_perform_scraper_search = _wrap(search_incremental._perform_scraper_search)
-_select_from_manual_search_results = _wrap(search_incremental._select_from_manual_search_results)
-_select_from_dual_search_results = _wrap(search_incremental._select_from_dual_search_results)
-_debug_incremental_search = _wrap(search_incremental._debug_incremental_search)
-_count_sources = _wrap(search_incremental._count_sources)
-_init_language_tracking = _wrap(search_incremental._init_language_tracking)
-incremental_search_anime = _wrap(search_incremental.incremental_search_anime)
-
-contextual_incremental_search = _wrap(search_queries.contextual_incremental_search)
-_parallel_contextual_search_worker = _wrap(search_queries._parallel_contextual_search_worker)
-_search_results_from_serialized = _wrap(search_queries._search_results_from_serialized)
-_find_anime_search_results = _wrap(search_queries._find_anime_search_results)
-_ensure_anime_sources_in_repo = _wrap(search_queries._ensure_anime_sources_in_repo)
-run_dual_contextual_search = _wrap(search_queries.run_dual_contextual_search)
-_resolve_search_query = _wrap(search_queries._resolve_search_query)
-_build_search_query_candidates = _wrap(search_queries._build_search_query_candidates)
-_try_cache_hit = _wrap(search_queries._try_cache_hit)
 
 
 def search_anime_flow(args):
@@ -124,7 +78,7 @@ def search_anime_flow(args):
             return None, None, None
 
     source = None
-    resolution = _resolve_search_query(query)
+    resolution = search_queries._resolve_search_query(query)
     if resolution:
         official_title = resolution.resolved_title.strip()
         if official_title and official_title.casefold() != query.strip().casefold():
@@ -138,8 +92,8 @@ def search_anime_flow(args):
 
     if resolution:
         official_title = resolution.resolved_title.strip()
-        dual_results = run_dual_contextual_search(query, official_title)
-        selection = _select_from_dual_search_results(dual_results)
+        dual_results = search_queries.run_dual_contextual_search(query, official_title)
+        selection = search_incremental._select_from_dual_search_results(dual_results)
         if selection.was_cancelled:
             return None, None, None
         if selection.found:
@@ -151,14 +105,14 @@ def search_anime_flow(args):
 
     for candidate_query in [] if selected_anime else [query]:
         # Cache-first: Check if query is in cache before searching scrapers
-        cache_results = _try_cache_hit(candidate_query, include_search_results=True)
+        cache_results = search_queries._try_cache_hit(candidate_query, include_search_results=True)
         if cache_results:
             selected_anime = candidate_query
             selected_search_results = cache_results
             break
 
-        search_result = _select_from_manual_search_results(
-            contextual_incremental_search(
+        search_result = search_incremental._select_from_manual_search_results(
+            search_queries.contextual_incremental_search(
                 candidate_query,
                 reference_title=resolution.resolved_title if resolution else candidate_query,
             ),
@@ -175,7 +129,9 @@ def search_anime_flow(args):
             break
 
     if not selected_anime:
-        search_candidates = _build_search_query_candidates(query, fallback_resolution)
+        search_candidates = search_queries._build_search_query_candidates(
+            query, fallback_resolution
+        )
 
         # Skip only the original query because it was already tried above.
         fallback_candidates = [
@@ -191,19 +147,21 @@ def search_anime_flow(args):
                     f"{candidate_query}"
                 )
 
-            cache_results = _try_cache_hit(candidate_query, include_search_results=True)
+            cache_results = search_queries._try_cache_hit(
+                candidate_query, include_search_results=True
+            )
             if cache_results:
                 selected_anime = candidate_query
                 selected_search_results = cache_results
                 break
 
-            contextual_results = contextual_incremental_search(
+            contextual_results = search_queries.contextual_incremental_search(
                 candidate_query,
                 reference_title=fallback_resolution.resolved_title
                 if fallback_resolution
                 else candidate_query,
             )
-            search_result = _select_from_manual_search_results(
+            search_result = search_incremental._select_from_manual_search_results(
                 contextual_results,
                 candidate_query,
                 args,
@@ -229,7 +187,9 @@ def search_anime_flow(args):
         fallback_queries.append(fallback_resolution.resolved_title)
 
     if selected_search_results is None:
-        selected_search_results = _find_anime_search_results(selected_anime, *fallback_queries)
+        selected_search_results = search_queries._find_anime_search_results(
+            selected_anime, *fallback_queries
+        )
 
     with ui_bridge.loading("Carregando episódios..."):
         if selected_search_results is None:

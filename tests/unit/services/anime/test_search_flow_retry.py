@@ -8,7 +8,7 @@ the duplicate-search guard, the alternate-title fallback and that cap.
 from contextlib import nullcontext
 
 from models.anime import SearchResults
-from services.anime import search_flow
+from services.anime import search_incremental
 from services.anime.search_sources import ScraperSearchOutcome
 
 MAX_SCRAPER_SEARCHES = 3
@@ -31,8 +31,10 @@ def _install(monkeypatch, results_by_query: dict[str, list[str]] | None = None) 
         calls.append(query)
         return _outcome(query, results_by_query.get(query, []))
 
-    monkeypatch.setattr(search_flow, "_perform_scraper_search", fake_search)
-    monkeypatch.setattr(search_flow.ui_bridge, "loading", lambda *_args, **_kwargs: nullcontext())
+    monkeypatch.setattr(search_incremental, "_perform_scraper_search", fake_search)
+    monkeypatch.setattr(
+        search_incremental.ui_bridge, "loading", lambda *_args, **_kwargs: nullcontext()
+    )
     return calls
 
 
@@ -40,7 +42,7 @@ def test_same_word_count_does_not_repeat_full_search(monkeypatch):
     """``Dr. Stone`` normalizes to ``dr stone`` for both prefix and full title."""
     calls = _install(monkeypatch)
 
-    state, results = search_flow.incremental_search_anime("Dr. Stone")
+    state, results = search_incremental.incremental_search_anime("Dr. Stone")
 
     assert calls == ["dr stone"]
     assert results == []
@@ -54,7 +56,7 @@ def test_full_title_retry_still_happens_for_shorter_prefix(monkeypatch):
         {"fullmetal alchemist brotherhood": ["Fullmetal Alchemist: Brotherhood [animefire]"]},
     )
 
-    state, results = search_flow.incremental_search_anime("Fullmetal Alchemist: Brotherhood")
+    state, results = search_incremental.incremental_search_anime("Fullmetal Alchemist: Brotherhood")
 
     assert calls == ["fullmetal", "fullmetal alchemist brotherhood"]
     assert results == ["Fullmetal Alchemist: Brotherhood [animefire]"]
@@ -70,7 +72,7 @@ def test_full_title_empty_uses_alternate_title_results(monkeypatch):
         {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]},
     )
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title=alternate,
@@ -93,7 +95,7 @@ def test_duplicate_full_title_still_tries_alternate(monkeypatch):
         {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]},
     )
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Dr. Stone",
         english_title="Dr. Stone",
         romaji_title=alternate,
@@ -108,7 +110,7 @@ def test_alternate_equal_to_prefix_is_not_searched(monkeypatch):
     """An alternate that normalizes to the same query adds no extra fan-out."""
     calls = _install(monkeypatch)
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Dr. Stone",
         english_title="Dr. Stone",
         romaji_title="Dr Stone",
@@ -123,7 +125,7 @@ def test_alternate_equal_to_full_title_is_not_searched(monkeypatch):
     """An alternate that normalizes to the full title is also skipped."""
     calls = _install(monkeypatch)
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title="Fullmetal Alchemist Brotherhood",
@@ -138,7 +140,7 @@ def test_no_alternate_title_keeps_two_searches(monkeypatch):
     """Without language titles only base and full-title searches run."""
     calls = _install(monkeypatch)
 
-    state, results = search_flow.incremental_search_anime("Fullmetal Alchemist: Brotherhood")
+    state, results = search_incremental.incremental_search_anime("Fullmetal Alchemist: Brotherhood")
 
     assert state.alternative_title is None
     assert calls == ["fullmetal", "fullmetal alchemist brotherhood"]
@@ -153,7 +155,7 @@ def test_non_empty_base_skips_retry_chain(monkeypatch):
         {"fullmetal": ["Fullmetal Alchemist: Brotherhood [animefire]"]},
     )
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title="Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST",
@@ -175,7 +177,7 @@ def test_full_retry_success_does_not_try_alternate(monkeypatch):
         },
     )
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title=alternate,
@@ -191,7 +193,7 @@ def test_alternate_skipped_when_caller_owns_retry(monkeypatch):
     alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
     calls = _install(monkeypatch, {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]})
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title=alternate,
@@ -211,7 +213,7 @@ def test_alternate_success_swaps_language_tracking(monkeypatch):
         {alternate: ["Fullmetal Alchemist: Brotherhood [animefire]"]},
     )
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title=alternate,
@@ -230,7 +232,7 @@ def test_anilist_caller_disables_inner_alternate(monkeypatch):
     Each inner call is capped at two fan-outs (base + full title), so the
     outer english -> romaji retry costs at most four.
     """
-    from services.anime import anilist_integration
+    from services.anime import anilist_selection
 
     calls: list[tuple[str, bool]] = []
 
@@ -243,13 +245,13 @@ def test_anilist_caller_disables_inner_alternate(monkeypatch):
         calls.append((title, try_alternate_title))
         return None, []
 
-    monkeypatch.setattr(anilist_integration, "incremental_search_anime", fake_incremental)
-    monkeypatch.setattr(anilist_integration, "get_scraper_cache", lambda _title: None)
+    monkeypatch.setattr(anilist_selection, "incremental_search_anime", fake_incremental)
+    monkeypatch.setattr(anilist_selection, "get_scraper_cache", lambda _title: None)
 
     english = "Fullmetal Alchemist: Brotherhood"
     romaji = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
 
-    _, results = anilist_integration.load_episodes_from_cache_or_search(
+    _, results = anilist_selection.load_episodes_from_cache_or_search(
         english, None, english, romaji
     )
 
@@ -262,7 +264,7 @@ def test_all_three_searches_empty_is_capped(monkeypatch):
     alternate = "Hagane no Renkinjutsushi: FULLMETAL ALCHEMIST"
     calls = _install(monkeypatch)
 
-    state, results = search_flow.incremental_search_anime(
+    state, results = search_incremental.incremental_search_anime(
         "Fullmetal Alchemist: Brotherhood",
         english_title="Fullmetal Alchemist: Brotherhood",
         romaji_title=alternate,

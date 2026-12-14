@@ -22,8 +22,16 @@ from models.download import AiringSourceBinding
 # ---------------------------------------------------------------------------
 
 
-def _mod():
-    return importlib.import_module("services.anime.anilist_integration")
+def _mod_selection():
+    return importlib.import_module("services.anime.anilist_selection")
+
+
+def _mod_watch_actions():
+    return importlib.import_module("services.anime.anilist_watch_actions")
+
+
+def _mod_playback_flow():
+    return importlib.import_module("services.anime.anilist_playback_flow")
 
 
 def _mod_progress_sync():
@@ -80,26 +88,26 @@ def _make_ui_bridge_mock(menu_returns=None, prompt_returns="", pause_returns=Non
 
 class TestBuildAnilistPostPlaybackOptions:
     def test_first_episode_no_previous(self):
-        mod = _mod()
+        mod = _mod_selection()
         opts = mod.build_anilist_post_playback_options(0, 5)
         assert "▶️  Próximo" in opts
         assert "◀️  Anterior" not in opts
 
     def test_last_episode_no_next(self):
-        mod = _mod()
+        mod = _mod_selection()
         opts = mod.build_anilist_post_playback_options(4, 5)
         assert "↩️  Voltar ao menu anterior" in opts
         assert "▶️  Próximo" not in opts
         assert "◀️  Anterior" in opts
 
     def test_replay_always_present(self):
-        mod = _mod()
+        mod = _mod_selection()
         for idx in range(3):
             opts = mod.build_anilist_post_playback_options(idx, 5)
             assert "🔁 Replay" in opts
 
     def test_choose_episode_always_present(self):
-        mod = _mod()
+        mod = _mod_selection()
         opts = mod.build_anilist_post_playback_options(2, 5)
         assert "📋 Escolher outro episódio" in opts
         assert "🔄 Trocar fonte" in opts
@@ -148,42 +156,42 @@ class TestIsAnimeReleased:
 
 class TestResolvePreferredTitle:
     def test_no_english_title_returns_current(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         result = mod.resolve_preferred_title(1, None, "Romaji", "fallback")
         assert result == "fallback"
 
     def test_no_romaji_title_returns_current(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         result = mod.resolve_preferred_title(1, "English", None, "fallback")
         assert result == "fallback"
 
     def test_same_normalized_titles_returns_romaji(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         # Same after normalization
         result = mod.resolve_preferred_title(1, "Jujutsu Kaisen", "jujutsu kaisen", "fallback")
         assert result == "jujutsu kaisen"
 
     def test_cached_english_preference(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: "english")
         result = mod.resolve_preferred_title(1, "Attack on Titan", "Shingeki no Kyojin", "x")
         assert result == "Attack on Titan"
 
     def test_cached_romaji_preference(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: "romaji")
         result = mod.resolve_preferred_title(1, "Attack on Titan", "Shingeki no Kyojin", "x")
         assert result == "Shingeki no Kyojin"
 
     def test_default_prefers_romaji(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: None)
         monkeypatch.setattr(mod, "save_language_preference", lambda aid, lang: None)
         result = mod.resolve_preferred_title(1, "Attack on Titan", "Shingeki no Kyojin", "x")
         assert result == "Shingeki no Kyojin"
 
     def test_global_english_preference_overrides_default(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: None)
         monkeypatch.setattr(mod, "save_language_preference", lambda aid, lang: None)
         monkeypatch.setattr(mod.settings.anilist, "prefer_english_title", True)
@@ -191,13 +199,13 @@ class TestResolvePreferredTitle:
         assert result == "Attack on Titan"
 
     def test_default_does_not_require_language_prompt(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_language_preference", lambda aid: None)
         result = mod.resolve_preferred_title(1, "Attack on Titan", "Shingeki no Kyojin", "x")
         assert result == "Shingeki no Kyojin"
 
     def test_no_anilist_id_skips_cache(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         load_pref_called = []
         monkeypatch.setattr(
             mod, "load_language_preference", lambda aid: load_pref_called.append(aid) or None
@@ -216,17 +224,17 @@ class TestResolvePreferredTitle:
 
 class TestCurrentUsedQuery:
     def test_no_search_state_returns_fallback(self):
-        mod = _mod()
+        mod = _mod_selection()
         assert mod._current_used_query(None, "fallback") == "fallback"
 
     def test_no_current_result_set_returns_fallback(self):
-        mod = _mod()
+        mod = _mod_selection()
         state = MagicMock()
         state.get_current.return_value = None
         assert mod._current_used_query(state, "fallback") == "fallback"
 
     def test_returns_query_from_result_set(self):
-        mod = _mod()
+        mod = _mod_selection()
         state = MagicMock()
         state.get_current.return_value = SimpleNamespace(query="found query")
         assert mod._current_used_query(state, "fallback") == "found query"
@@ -441,14 +449,14 @@ class TestResolveStartEpisodeIdx:
 
 class TestPromptSavedTitleChoice:
     def test_no_saved_title_returns_not_cancelled(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         selected, source, cancelled = mod._prompt_saved_title_choice(None, None)
         assert selected is None
         assert source is None
         assert cancelled is False
 
     def test_user_continues_with_saved(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock(menu_returns="✅ Continuar com este")
         monkeypatch.setattr(mod, "ui_bridge", ui)
         selected, source, cancelled = mod._prompt_saved_title_choice("Saved Anime", "src1")
@@ -457,7 +465,7 @@ class TestPromptSavedTitleChoice:
         assert cancelled is False
 
     def test_user_chooses_other(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock(menu_returns="🔄 Escolher outro")
         monkeypatch.setattr(mod, "ui_bridge", ui)
         selected, source, cancelled = mod._prompt_saved_title_choice("Saved Anime", "src1")
@@ -465,7 +473,7 @@ class TestPromptSavedTitleChoice:
         assert cancelled is False
 
     def test_user_cancels_menu(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock(menu_returns=None)
         monkeypatch.setattr(mod, "ui_bridge", ui)
         selected, source, cancelled = mod._prompt_saved_title_choice("Saved Anime", None)
@@ -578,7 +586,7 @@ class TestSyncAnilistProgress:
 
 class TestGetAnilistTitles:
     def test_no_anime_info_returns_none_none(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         client = MagicMock()
         client.get_anime_by_id.return_value = None
         monkeypatch.setattr(mod, "anilist_client", client)
@@ -587,7 +595,7 @@ class TestGetAnilistTitles:
         assert rom is None
 
     def test_returns_titles_from_client(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         anime_info = SimpleNamespace(
             title=SimpleNamespace(english="English Title", romaji="Romaji Title")
         )
@@ -646,11 +654,7 @@ class TestOfferSequelAndContinue:
         ui = _make_ui_bridge_mock(menu_returns="▶️ Procurar episódios")
         monkeypatch.setattr(mod, "ui_bridge", ui)
         flow_calls = []
-        # anilist_anime_flow is imported inside the function - patch anilist_integration module
-        anilist_mod = _mod()
-        monkeypatch.setattr(
-            anilist_mod, "anilist_anime_flow", lambda *a, **kw: flow_calls.append((a, kw))
-        )
+        # anilist_anime_flow is imported inside the function from anilist_integration.
         import services.anime.anilist_integration as _ai_mod
 
         monkeypatch.setattr(
@@ -758,7 +762,7 @@ class TestOfferSequelAndContinue:
 
 class TestLoadEpisodesFromCacheOrSearch:
     def test_cache_hit_loads_from_cache(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         cache_data = SimpleNamespace(episode_count=12, episode_urls=list(range(12)))
         monkeypatch.setattr(mod, "get_scraper_cache", lambda q: cache_data)
         rep = MagicMock()
@@ -770,7 +774,7 @@ class TestLoadEpisodesFromCacheOrSearch:
         rep.load_from_cache.assert_called()
 
     def test_cache_hit_empty_titles_uses_query(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         cache_data = SimpleNamespace(episode_count=0, episode_urls=[])
         monkeypatch.setattr(mod, "get_scraper_cache", lambda q: cache_data)
         rep = MagicMock()
@@ -781,7 +785,7 @@ class TestLoadEpisodesFromCacheOrSearch:
         assert titles == ["Test Query"]
 
     def test_no_cache_uses_incremental_search(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "get_scraper_cache", lambda q: None)
         fake_state = MagicMock()
         monkeypatch.setattr(
@@ -793,7 +797,7 @@ class TestLoadEpisodesFromCacheOrSearch:
         assert "Result [src]" in titles
 
     def test_no_cache_no_romaji_skips_ranking(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "get_scraper_cache", lambda q: None)
         fake_state = MagicMock()
         rank_called = []
@@ -812,7 +816,7 @@ class TestLoadEpisodesFromCacheOrSearch:
 
 class TestConfirmWatchOrDownload:
     def test_user_watches(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         ui = _make_ui_bridge_mock(menu_returns="▶️ Assistir agora")
         monkeypatch.setattr(mod, "ui_bridge", ui)
         ep_list = [object()] * 5
@@ -820,7 +824,7 @@ class TestConfirmWatchOrDownload:
         assert result == 2
 
     def test_user_downloads(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         ui = _make_ui_bridge_mock(menu_returns="📥 Baixar para assistir depois")
         monkeypatch.setattr(mod, "ui_bridge", ui)
         download_called = []
@@ -845,7 +849,7 @@ class TestConfirmWatchOrDownload:
         assert download_called[0][1] == {"anilist_id": 42, "season": 2, "variant": "dub"}
 
     def test_user_goes_back_then_watches(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         ui = _make_ui_bridge_mock()
         ui.menu_navigate.side_effect = ["🔙 Voltar", "▶️ Assistir agora"]
         ui.menu_navigate_episodes.return_value = 1
@@ -855,7 +859,7 @@ class TestConfirmWatchOrDownload:
         assert result == 1
 
     def test_user_goes_back_and_cancels_episode_select(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         ui = _make_ui_bridge_mock()
         ui.menu_navigate.return_value = "🔙 Voltar"
         ui.menu_navigate_episodes.return_value = None
@@ -865,7 +869,7 @@ class TestConfirmWatchOrDownload:
         assert result is None
 
     def test_none_action_returns_none(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         ui = _make_ui_bridge_mock(menu_returns=None)
         monkeypatch.setattr(mod, "ui_bridge", ui)
         ep_list = [object()] * 5
@@ -1114,7 +1118,7 @@ class TestFindAwaitingEpisodeIdx:
 
 class TestMaybeOfferSequelOnFinish:
     def test_no_anilist_id_offers_sequel_anyway(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         client = MagicMock()
         client.get_anime_by_id.return_value = None
         monkeypatch.setattr(mod, "anilist_client", client)
@@ -1123,7 +1127,7 @@ class TestMaybeOfferSequelOnFinish:
         assert result is False
 
     def test_with_finished_anime_passes_total_episodes(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_watch_actions()
         client = MagicMock()
         anime = SimpleNamespace(episodes=12, status="FINISHED", nextAiringEpisode=None)
         client.get_anime_by_id.return_value = anime
@@ -1139,7 +1143,7 @@ class TestMaybeOfferSequelOnFinish:
     def test_unknown_status_without_airing_data_passes_none(self, monkeypatch):
         # "Na dúvida, nem mostra nada": no nextAiringEpisode and status not
         # FINISHED => we cannot know how many episodes aired => pass None.
-        mod = _mod()
+        mod = _mod_watch_actions()
         client = MagicMock()
         anime = SimpleNamespace(episodes=12, status=None, nextAiringEpisode=None)
         client.get_anime_by_id.return_value = anime
@@ -1156,7 +1160,7 @@ class TestMaybeOfferSequelOnFinish:
         # total (e.g. 14) but only aired episodes exist in any source.
         # nextAiringEpisode.episode == 5 => 4 aired. Passing 14 would falsely
         # claim 10 more episodes are available in other sources.
-        mod = _mod()
+        mod = _mod_watch_actions()
         client = MagicMock()
         anime = SimpleNamespace(
             episodes=14,
@@ -1192,7 +1196,7 @@ class TestSelectAnimeFromResults:
         return state
 
     def test_user_cancels_returns_none_triple(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock(menu_returns=None)
         monkeypatch.setattr(mod, "ui_bridge", ui)
         result = mod.select_anime_from_results(
@@ -1201,7 +1205,7 @@ class TestSelectAnimeFromResults:
         assert result == (None, None, None)
 
     def test_user_selects_anime_without_source(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock()
         # Normalize: "anime a" is what would be shown (without bracket)
         ui.menu_navigate.return_value = "anime a"
@@ -1212,7 +1216,7 @@ class TestSelectAnimeFromResults:
         assert source is None
 
     def test_user_selects_anime_with_source(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         ui = _make_ui_bridge_mock()
         ui.menu_navigate.return_value = "anime a [mysrc]"
         monkeypatch.setattr(mod, "ui_bridge", ui)
@@ -1231,7 +1235,7 @@ class TestSelectAnimeFromResults:
 
 class TestSearchAndSelectAnime:
     def test_no_results_user_searches_manually(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         call_count = [0]
 
         def fake_load(*a, **kw):
@@ -1258,7 +1262,7 @@ class TestSearchAndSelectAnime:
         assert selected == "Manual Anime"
 
     def test_no_results_user_cancels_back(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(mod, "load_episodes_from_cache_or_search", lambda *a, **kw: (None, []))
         ui = _make_ui_bridge_mock(menu_returns="🔙 Voltar ao AniList")
         monkeypatch.setattr(mod, "ui_bridge", ui)
@@ -1273,7 +1277,7 @@ class TestSearchAndSelectAnime:
         assert result[0] is None
 
     def test_has_results_selects(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_selection()
         monkeypatch.setattr(
             mod, "load_episodes_from_cache_or_search", lambda *a, **kw: (None, ["Result [src]"])
         )
@@ -1461,11 +1465,12 @@ class TestPersistAnimeChoice:
 class TestAnilistAnimeFlow:
     def _patch_everything(self, monkeypatch, mod, *, menu_side_effect=None, episode_list=None):
         """Set up all common mocks for the main flow."""
+        selection = _mod_selection()
         client = MagicMock()
         client.get_anime_by_id.return_value = SimpleNamespace(
             title=SimpleNamespace(english="English", romaji="Romaji")
         )
-        monkeypatch.setattr(mod, "anilist_client", client)
+        monkeypatch.setattr(selection, "anilist_client", client)
 
         rep_mock = MagicMock()
         rep_mock.anime_to_anilist_id = {}
@@ -1474,25 +1479,29 @@ class TestAnilistAnimeFlow:
         rep_mock.get_episode_list.return_value = ep_list
         rep_mock.anime_to_urls = {}
         monkeypatch.setattr(mod, "rep", rep_mock)
+        monkeypatch.setattr(selection, "rep", rep_mock)
 
         monkeypatch.setattr(mod, "load_anilist_mapping", lambda aid: (None, None, None))
-        monkeypatch.setattr(mod, "load_language_preference", lambda aid: None)
-        monkeypatch.setattr(mod, "save_language_preference", lambda aid, lang: None)
-        monkeypatch.setattr(mod, "get_scraper_cache", lambda q: None)
+        monkeypatch.setattr(selection, "load_language_preference", lambda aid: None)
+        monkeypatch.setattr(selection, "save_language_preference", lambda aid, lang: None)
+        monkeypatch.setattr(selection, "get_scraper_cache", lambda q: None)
         monkeypatch.setattr(
-            mod, "incremental_search_anime", lambda q, **kw: (None, ["Test Anime [src]"])
+            selection,
+            "incremental_search_anime",
+            lambda q, **kw: (None, ["Test Anime [src]"]),
         )
-        monkeypatch.setattr(mod, "rank_anime_results_by_reference", lambda t, r: t)
+        monkeypatch.setattr(selection, "rank_anime_results_by_reference", lambda t, r: t)
 
         ui = _make_ui_bridge_mock()
         if menu_side_effect is not None:
             ui.menu_navigate.side_effect = menu_side_effect
         monkeypatch.setattr(mod, "ui_bridge", ui)
+        monkeypatch.setattr(selection, "ui_bridge", ui)
 
         registry_mock = MagicMock()
         monkeypatch.setattr(mod, "awaiting_registry", registry_mock)
 
-        # These are imported into anilist_integration from sub-modules; patch the local binding.
+        # Flow-local bindings imported from sub-modules.
         monkeypatch.setattr(mod, "read_local_progress", lambda a: 0)
         monkeypatch.setattr(mod, "persist_anime_choice", lambda *a, **kw: None)
         monkeypatch.setattr(mod, "load_episode_list", lambda *a, **kw: (ep_list, len(ep_list)))
@@ -1503,7 +1512,7 @@ class TestAnilistAnimeFlow:
         return client, rep_mock, ui
 
     def test_user_cancelled_at_title_choice_returns(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         # _prompt_saved_title_choice gets cancelled=True (user presses esc)
         monkeypatch.setattr(mod, "_prompt_saved_title_choice", lambda a, b: (None, None, True))
@@ -1511,7 +1520,7 @@ class TestAnilistAnimeFlow:
         # Should return without calling _run_playback_loop (already mocked as no-op)
 
     def test_no_saved_title_searches_and_plays(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(mod, "_prompt_saved_title_choice", lambda a, b: (None, None, False))
         # select_anime_from_results returns an anime
@@ -1526,7 +1535,7 @@ class TestAnilistAnimeFlow:
         assert play_calls
 
     def test_saved_title_skips_search(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(
             mod, "_prompt_saved_title_choice", lambda a, b: ("Saved Anime", "src1", False)
@@ -1546,7 +1555,7 @@ class TestAnilistAnimeFlow:
         assert not search_called
 
     def test_configured_airing_source_is_reused_instead_of_searching(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         _client, _rep_mock, ui = self._patch_everything(monkeypatch, mod)
 
         from models.download import AiringSourceBinding
@@ -1601,7 +1610,7 @@ class TestAnilistAnimeFlow:
         assert "configured-source" in ui.menu_navigate.call_args_list[0].kwargs["msg"]
 
     def test_selected_anilist_source_is_persisted_by_shared_source_flow(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         _client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         rep_mock.anime_to_urls = {
             "Test Anime": (("https://selected.example/anime", "src", {"dub": True}),)
@@ -1625,7 +1634,7 @@ class TestAnilistAnimeFlow:
         )
 
     def test_no_episode_list_returns_early(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(
             mod, "_prompt_saved_title_choice", lambda a, b: ("Saved Anime", "src1", False)
@@ -1637,7 +1646,7 @@ class TestAnilistAnimeFlow:
         assert not play_calls
 
     def test_user_cancels_episode_selection_returns(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(
             mod, "_prompt_saved_title_choice", lambda a, b: ("Saved Anime", "src1", False)
@@ -1650,7 +1659,7 @@ class TestAnilistAnimeFlow:
         assert not play_calls
 
     def test_user_cancels_watch_or_download_returns(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(
             mod, "_prompt_saved_title_choice", lambda a, b: ("Saved Anime", "src1", False)
@@ -1664,7 +1673,7 @@ class TestAnilistAnimeFlow:
         assert not play_calls
 
     def test_display_title_defaults_to_anime_title(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         client, rep_mock, ui = self._patch_everything(monkeypatch, mod)
         monkeypatch.setattr(mod, "_prompt_saved_title_choice", lambda a, b: (None, None, True))
         # Just verify no crash
@@ -1677,11 +1686,11 @@ class TestAnilistAnimeFlow:
 
 
 class TestRunPlaybackLoopBranches:
-    from services.anime.playback_service import PlaybackFallbackResult
+    from services.anime.playback_fallback import PlaybackFallbackResult
     from utils.video_player import VideoPlaybackResult
 
     def _make_fallback(self, action, episode, exit_code=0):
-        from services.anime.playback_service import PlaybackFallbackResult
+        from services.anime.playback_fallback import PlaybackFallbackResult
         from utils.video_player import VideoPlaybackResult
 
         return PlaybackFallbackResult(
@@ -1696,7 +1705,8 @@ class TestRunPlaybackLoopBranches:
         )
 
     def _setup(self, monkeypatch, sources_per_ep=1):
-        mod = _mod()
+        mod = _mod_playback_flow()
+        watch_actions = _mod_watch_actions()
         ep_list = [object(), object(), object()]
 
         rep = MagicMock()
@@ -1706,6 +1716,7 @@ class TestRunPlaybackLoopBranches:
         rep.search_player_from_page.side_effect = lambda url, src: url
         rep.get_episode_list.return_value = ep_list
         monkeypatch.setattr(mod, "rep", rep)
+        monkeypatch.setattr(watch_actions, "rep", rep)
 
         monkeypatch.setattr(mod, "sync_anilist_progress", lambda *a, **kw: None)
         monkeypatch.setattr(mod, "_maybe_offer_sequel_on_finish", lambda *a, **kw: False)
@@ -1721,7 +1732,7 @@ class TestRunPlaybackLoopBranches:
         return mod, ep_list, rep, ui
 
     def test_no_sources_breaks_loop(self, monkeypatch):
-        mod = _mod()
+        mod = _mod_playback_flow()
         rep = MagicMock()
         rep.get_all_episode_sources.return_value = []
         monkeypatch.setattr(mod, "rep", rep)
@@ -1812,7 +1823,7 @@ class TestRunPlaybackLoopBranches:
         local_service.find_episode.return_value = None
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
         record = MagicMock()
-        monkeypatch.setattr(mod, "record_confirmed_remote_playback", record)
+        monkeypatch.setattr(_mod_watch_actions(), "record_confirmed_remote_playback", record)
         monkeypatch.setattr(
             mod,
             "play_episode_with_fallback",
@@ -1835,7 +1846,7 @@ class TestRunPlaybackLoopBranches:
         local_service.find_episode.return_value = None
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
         record = MagicMock()
-        monkeypatch.setattr(mod, "record_confirmed_remote_playback", record)
+        monkeypatch.setattr(_mod_watch_actions(), "record_confirmed_remote_playback", record)
         monkeypatch.setattr(
             mod,
             "play_episode_with_fallback",
@@ -1856,7 +1867,7 @@ class TestRunPlaybackLoopBranches:
         local_service.path_for_record.return_value = Path("/tmp/anime-episode.mkv")
         local_service.delete_after_watch.return_value = [1]
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
-        monkeypatch.setattr(mod.settings.offline_sync, "delete_after_watch", True)
+        monkeypatch.setattr(_mod_watch_actions().settings.offline_sync, "delete_after_watch", True)
         monkeypatch.setattr(
             mod, "play_episode_with_fallback", lambda **kwargs: self._make_fallback("quit", 1)
         )
@@ -1878,7 +1889,7 @@ class TestRunPlaybackLoopBranches:
         local_service.path_for_record.return_value = Path("/tmp/anime-episode.mkv")
         local_service.delete_after_watch.return_value = [1]
         monkeypatch.setattr(mod, "LocalAnimeService", lambda: local_service)
-        monkeypatch.setattr(mod.settings.offline_sync, "delete_after_watch", True)
+        monkeypatch.setattr(_mod_watch_actions().settings.offline_sync, "delete_after_watch", True)
         monkeypatch.setattr(
             mod,
             "play_episode_with_fallback",
@@ -1911,7 +1922,7 @@ class TestRunPlaybackLoopBranches:
 
         def play_fallback(**kw):
             call_count[0] += 1
-            from services.anime.playback_service import PlaybackFallbackResult
+            from services.anime.playback_fallback import PlaybackFallbackResult
             from utils.video_player import VideoPlaybackResult
 
             if call_count[0] == 1:
@@ -1947,7 +1958,7 @@ class TestRunPlaybackLoopBranches:
 
         def play_fallback(**kw):
             call_count[0] += 1
-            from services.anime.playback_service import PlaybackFallbackResult
+            from services.anime.playback_fallback import PlaybackFallbackResult
             from utils.video_player import VideoPlaybackResult
 
             if call_count[0] == 1:
@@ -1979,7 +1990,7 @@ class TestRunPlaybackLoopBranches:
         mod, ep_list, rep, ui = self._setup(monkeypatch)
 
         def play_fallback(**kw):
-            from services.anime.playback_service import PlaybackFallbackResult
+            from services.anime.playback_fallback import PlaybackFallbackResult
             from utils.video_player import VideoPlaybackResult
 
             return PlaybackFallbackResult(
@@ -2002,7 +2013,7 @@ class TestRunPlaybackLoopBranches:
 
         def play_fallback(**kw):
             call_count[0] += 1
-            from services.anime.playback_service import PlaybackFallbackResult
+            from services.anime.playback_fallback import PlaybackFallbackResult
             from utils.video_player import VideoPlaybackResult
 
             if call_count[0] == 1:
@@ -2037,7 +2048,7 @@ class TestRunPlaybackLoopBranches:
         mod, ep_list, rep, ui = self._setup(monkeypatch)
 
         def play_fallback(**kw):
-            from services.anime.playback_service import PlaybackFallbackResult
+            from services.anime.playback_fallback import PlaybackFallbackResult
             from utils.video_player import VideoPlaybackResult
 
             return PlaybackFallbackResult(

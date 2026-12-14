@@ -53,7 +53,7 @@ def test_background_tasks_do_not_block_or_lose_offline_updates(
     monkeypatch.setattr(settings.offline_sync, "enable_auto_retry", True)
     monkeypatch.setattr(settings.updates, "enabled", True)
     monkeypatch.setattr(offline, "get_data_path", lambda: tmp_path)
-    monkeypatch.setattr("services.anime.playback_service.anilist_client", anilist_client)
+    monkeypatch.setattr("services.anime.playback_sync.anilist_client", anilist_client)
     offline.add_to_queue("Show", 3, 15)
     release = Event()
     updating = Event()
