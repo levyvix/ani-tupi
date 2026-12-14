@@ -120,11 +120,19 @@ Fontes de mangá têm outro contrato: consulte `manga_scrapers/loader.py`
 
 ## Comandos de desenvolvimento
 
-### Artefatos locais ignorados
+### Artefatos locais
 
-Diretórios como `openspec/` e `prototypes/` são artefatos locais de
-desenvolvimento e não fazem parte do repositório; mantenha-os ignorados pelo
-Git e fora de commits. O mesmo vale para arquivos `.coverage*` na raiz.
+`openspec/` e arquivos `.coverage*` na raiz são artefatos locais já ignorados
+pelo Git; mantenha-os fora de commits. `prototypes/` também é um artefato local
+não versionado, mas não está no `.gitignore` — evite commitar seu conteúdo ou
+remova-o quando não estiver em uso.
+
+Branches remotas já mergeadas ou com PRs fechados devem ser podadas por quem
+tem permissão no repositório remoto, depois de confirmar com
+`gh pr list --state open` que nenhum PR aberto depende delas (por exemplo,
+`git push origin --delete <branch>` e `git remote prune origin`). Essa limpeza
+não é feita por um PR e pode ser automatizada com a opção "Automatically delete
+head branches" do GitHub.
 
 ```bash
 just check               # Lint, tipos, dependências e código morto
