@@ -131,11 +131,12 @@ repos:
 
       # The two pytest runs each get their own coverage data file: prek runs
       # hooks in parallel, and sharing `.coverage` would corrupt the gate.
+      # Global gate >= 85%; the services gate uses fail_under = 80 from pyproject.toml.
       - id: pytest
-        name: pytest (coverage report)
+        name: pytest (global coverage gate >= 85%)
         entry: >-
           env COVERAGE_FILE=.coverage.pytest uv run --locked pytest -v --cov=.
-          --cov-report=term-missing --cov-fail-under=0
+          --cov-report=term-missing --cov-fail-under=85
         language: system
         pass_filenames: false
         always_run: true

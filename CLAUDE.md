@@ -413,24 +413,29 @@ uv run --locked pytest -v --cov=. --cov-report=html  # Coverage (whole repo)
 **Git hooks**:
 `just hooks` (or `uv run --locked prek install`) installs prek hooks. Commits run
 ruff `--fix`/format plus file hygiene; pushes run the CI checks (`uv lock --check`,
-ruff, pyright, deptry, vulture, compile/import/`--help` smoke, pytest with coverage
-and the services gate). Run them by hand with `uv run --locked prek run --all-files`
+ruff, pyright, deptry, vulture, compile/import/`--help` smoke, pytest with the global
+and services coverage gates). Run them by hand with `uv run --locked prek run --all-files`
 or `... --stage pre-push`.
 
-**Service-layer coverage gate**:
-The business-logic layer (`services/`) must stay at or above **80%** statement
-coverage. This is enforced in CI and can be checked locally with:
+**Coverage gates**:
+- **Global (repo-wide)**: total statement coverage must stay at or above **85%**.
+  CI enforces it on the repo-wide pytest run via `--cov-fail-under=85`.
+- **Service layer (`services/`)**: must stay at or above **80%** (from
+  `fail_under = 80` in `[tool.coverage.report]`).
+
+Check both gates locally with:
 
 ```bash
-uv run --locked pytest --cov=services --cov-report=term-missing   # per-module report + gate
+uv run --locked pytest --cov=. --cov-report=term-missing --cov-fail-under=85   # global gate
+uv run --locked pytest --cov=services --cov-report=term-missing               # services gate
 ```
 
-The `fail_under = 80` threshold lives in `[tool.coverage.report]` (`pyproject.toml`)
-and only triggers when coverage is collected (i.e. when `--cov` is passed). A plain
-`uv run --locked pytest` or a single-file run never trips the gate. New service tests must
-mock **only** external boundaries (AniList GraphQL, HTTP, external tools) and use
-`tmp_path` for persistence — see the shared fixtures in `tests/conftest.py` and
-`tests/fixtures/anilist.py`.
+The `fail_under = 80` threshold in `pyproject.toml` only triggers when coverage is
+collected (i.e. when `--cov` is passed); the repo-wide CI step overrides it with
+`--cov-fail-under=85` for the global gate. A plain `uv run --locked pytest` or a
+single-file run never trips a gate. New service tests must mock **only** external
+boundaries (AniList GraphQL, HTTP, external tools) and use `tmp_path` for persistence
+— see the shared fixtures in `tests/conftest.py` and `tests/fixtures/anilist.py`.
 
 **Manage**:
 
@@ -539,7 +544,7 @@ with patch.object(httpx.Client, "get") as mock_http:  # External API mock only
     result = repository.search_anime("query")  # Real scrapers, real business logic
 ```
 
-Goal: 80%+ coverage on service layer (business logic). CLI layer and utilities need less coverage (tested manually).
+Goal: 85%+ global coverage and 80%+ coverage on the service layer (business logic). CLI layer and utilities need less coverage (tested manually).
 
 ### Running Tests
 
