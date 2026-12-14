@@ -5,11 +5,9 @@ from dataclasses import dataclass, field
 import pytest
 
 from models.models import AnimeMetadata
-from services.anime.search_service import (
-    IncrementalSearchState,
-    _filter_anime_results,
-    incremental_search_anime,
-)
+from services.anime.search_incremental import incremental_search_anime
+from services.anime.search_ranking import filter_anime_results as _filter_anime_results
+from services.anime.search_state import IncrementalSearchState
 
 
 @dataclass
@@ -39,15 +37,13 @@ class InMemorySearchPlugin:
 @pytest.fixture
 def incremental_search_env(repository, monkeypatch):
     """Connect an isolated real repository to the search module."""
-    import services.anime.search_service as search_core_module
-    import services.anime.search_service as scraper_search_module
+    import services.anime.search_incremental as search_core_module
     from utils import cache as cache_module
     from utils.cache import MemoryCache
 
     plugin = InMemorySearchPlugin()
     repository.register(plugin)
     monkeypatch.setattr(search_core_module, "rep", repository)
-    monkeypatch.setattr(scraper_search_module, "rep", repository)
     monkeypatch.setattr(cache_module, "_global_cache", MemoryCache())
     monkeypatch.setattr(
         "services.anilist.anilist_service.auto_discover_anilist_id",

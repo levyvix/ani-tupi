@@ -470,7 +470,7 @@ class TestSyncProgressToAnilist:
         # Verify no sync attempted
         assert result is False
 
-    @patch("services.anime.playback_service.anilist_client")
+    @patch("services.anime.playback_sync.anilist_client")
     def test_sync_progress_success_scenarios(self, mock_anilist):
         """Test successful sync scenarios with different list states and status changes."""
         from services.anime.playback_service import sync_progress_to_anilist
@@ -535,7 +535,7 @@ class TestSyncProgressToAnilist:
         assert result is True
         mock_anilist.change_status.assert_not_called()
 
-    @patch("services.anime.playback_service.anilist_client")
+    @patch("services.anime.playback_sync.anilist_client")
     def test_anilist_api_fails(self, mock_anilist):
         """Test 16: AniList API Fails.
 
@@ -812,7 +812,7 @@ class TestEdgeCases:
         assert result.anilist_id is None
         assert result.anilist_title is None
 
-    @patch("services.anime.playback_service.anilist_client")
+    @patch("services.anime.playback_sync.anilist_client")
     def test_sync_with_unauthenticated_client(self, mock_anilist):
         """Test: Sync when anilist_client is not authenticated.
 

@@ -69,3 +69,29 @@ def test_missing_authentication_is_distinct_without_api_call(anilist_client, ani
     assert result.ok is False
     assert result.error_kind == "authentication"
     assert anilist_http.call_count == 0
+
+
+def test_monitor_aliases_resolve_to_watching_releasing_query(anilist_client):
+    assert (
+        anilist_client.get_airing_episodes_for_watching_result
+        == anilist_client.get_watching_releasing_entries
+    )
+    assert (
+        anilist_client.get_current_releasing_watching
+        == anilist_client.get_watching_releasing_entries
+    )
+
+
+def test_monitor_aliases_return_filtered_entries(anilist_client, anilist_http):
+    for method_name in (
+        "get_airing_episodes_for_watching_result",
+        "get_current_releasing_watching",
+    ):
+        anilist_http.enqueue(
+            graphql_response({"MediaListCollection": {"lists": [{"entries": [_entry(10)]}]}})
+        )
+
+        result = getattr(anilist_client, method_name)()
+
+        assert result.ok is True
+        assert [entry["media"]["id"] for entry in result.entries] == [10]

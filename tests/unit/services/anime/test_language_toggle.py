@@ -261,8 +261,8 @@ class TestMenuNavigateLanguageButton:
 class TestLanguageToggleEndToEnd:
     """Integration tests for the full language toggle flow."""
 
-    @patch("services.anime.anilist_integration.incremental_search_anime")
-    @patch("services.anime.anilist_integration.rep")
+    @patch("services.anime.anilist_selection.incremental_search_anime")
+    @patch("services.anime.anilist_selection.rep")
     def test_language_toggle_clears_repository(self, mock_rep, mock_search_anime):
         """Language toggle should clear repository before re-searching."""
 

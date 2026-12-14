@@ -102,7 +102,7 @@ class TestGetEpisodeUrlUsesAwaitingRegistry:
 
 class TestTryCacheHit:
     def test_returns_true_and_populates_repo_on_cache_hit(self):
-        from services.anime import search_service as core
+        from services.anime import search_queries as core
 
         cache_data = Mock(episode_count=12)
         mock_rep = Mock()
@@ -121,7 +121,7 @@ class TestTryCacheHit:
         mock_rep.search_anime.assert_called_once_with("dandadan", verbose=False)
 
     def test_returns_false_and_touches_nothing_on_miss(self):
-        from services.anime import search_service as core
+        from services.anime import search_queries as core
 
         mock_rep = Mock()
 
@@ -143,7 +143,7 @@ class TestTryCacheHit:
 
 class TestCountSources:
     def test_counts_sources_from_display_format(self):
-        from services.anime.search_service import _count_sources
+        from services.anime.search_incremental import _count_sources
 
         counts = _count_sources(
             [
@@ -156,14 +156,14 @@ class TestCountSources:
         assert counts == {"animefire": 2, "animesdigital": 1}
 
     def test_ignores_entries_without_source(self):
-        from services.anime.search_service import _count_sources
+        from services.anime.search_incremental import _count_sources
 
         assert _count_sources(["Plain Title"]) == {}
 
 
 class TestPerformScraperSearch:
     def test_searches_and_ranks_from_invocation_snapshot(self):
-        from services.anime import search_service as scraper_search
+        from services.anime import search_incremental as scraper_search
 
         mock_rep = Mock()
         search_results = Mock()
@@ -192,7 +192,7 @@ class TestPerformScraperSearch:
         assert outcome.anilist_reference_title is None
 
     def test_uses_anilist_title_as_reference(self):
-        from services.anime import search_service as scraper_search
+        from services.anime import search_incremental as scraper_search
 
         mock_rep = Mock()
         mock_rep.get_search_metadata.return_value = Mock(used_query="naruto")
