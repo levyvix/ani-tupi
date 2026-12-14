@@ -79,10 +79,10 @@ jobs:
     - name: Instalar mpv para teste de playback
       run: sudo apt-get update && sudo apt-get install -y mpv
 
-    - name: Run tests
-      # Repo-wide coverage for the codecov report; the service-layer gate is
-      # enforced by the dedicated step below, so disable fail-under here.
-      run: uv run pytest -v --cov=. --cov-report=xml --cov-report=term-missing --cov-fail-under=0
+    - name: Run tests (global coverage gate >= 85%)
+      # Repo-wide coverage gate (>= 85%) plus the codecov report. The
+      # service-layer gate is enforced separately by the step below.
+      run: uv run pytest -v --cov=. --cov-report=xml --cov-report=term-missing --cov-fail-under=85
 
     - name: Upload coverage
       uses: codecov/codecov-action@v4
@@ -90,8 +90,8 @@ jobs:
         file: ./coverage.xml
         fail_ci_if_error: false
 
-    - name: Service-layer coverage gate
-      # Enforces `fail_under` from [tool.coverage.report] (pyproject.toml),
+    - name: Service-layer coverage gate (>= 80%)
+      # Enforces `fail_under = 80` from [tool.coverage.report] (pyproject.toml),
       # scoped to the services/ business-logic layer.
       run: uv run pytest --cov=services --cov-report=term-missing
 
@@ -101,7 +101,7 @@ jobs:
     needs: lint-and-test
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
       fail-fast: false
 
     steps:

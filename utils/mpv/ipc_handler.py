@@ -173,8 +173,14 @@ class IPCHandler:
 
         try:
             resolved = extractor(candidate.url, candidate.source)
-        except Exception as e:
-            logger.debug(f"[{candidate.source}] erro ao extrair vídeo na troca de fonte: {e!r}")
+        except Exception as exc:
+            logger.warning(
+                "[%s] erro ao extrair vídeo na troca de fonte (%s): %r",
+                candidate.source,
+                candidate.url,
+                exc,
+                exc_info=True,
+            )
             return None, None
 
         urls = [resolved] if isinstance(resolved, str) else list(resolved or [])
@@ -547,8 +553,14 @@ class IPCHandler:
                     if mpv_process.poll() is not None:
                         break
                     continue
-                except Exception as e:
-                    logger.info(f"IPC error: {e}")
+                except Exception as exc:
+                    logger.exception(
+                        "IPC event loop error for %r ep %s (source %s): %r",
+                        episode_context.get("anime_title"),
+                        episode_context.get("episode_number"),
+                        episode_context.get("source"),
+                        exc,
+                    )
                     break
 
             exit_code = mpv_process.returncode or 0
@@ -673,5 +685,10 @@ class IPCHandler:
         try:
             message = json.dumps(request) + "\n"
             sock.sendall(message.encode("utf-8"))
-        except Exception as e:
-            logger.info(f"Failed to send MPV command: {e}")
+        except (OSError, socket.timeout, TypeError, ValueError) as exc:
+            logger.warning(
+                "Failed to send MPV command %s: %r",
+                command,
+                exc,
+                exc_info=True,
+            )

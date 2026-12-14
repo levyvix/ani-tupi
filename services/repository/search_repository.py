@@ -202,6 +202,13 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 raise TypeError(f"{plugin.name} search_anime() must return a list")
             return _SourceSearchOutcome(results or [], time.monotonic())
         except Exception as exc:
+            logger.warning(
+                "Source '%s' search failed for %r: %r",
+                getattr(plugin, "name", "unknown"),
+                query,
+                exc,
+                exc_info=True,
+            )
             return _SourceSearchOutcome([], time.monotonic(), error=exc)
 
     def _search_with_incremental_results(
@@ -300,9 +307,13 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             from utils.cache import get_cache
 
             cached = get_cache().get(normalize_search_cache_key(query))
-        except Exception as e:
-            if verbose:
-                logger.info(f"⚠️  Erro ao acessar cache: {e}")
+        except Exception as exc:
+            logger.warning(
+                "Erro ao acessar cache de busca para %r: %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             cached = None
         return cached, int((time.time() - start) * 1000)
 
@@ -316,9 +327,13 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 dict(state.anime_to_urls),
                 ttl=settings.cache.search_cache_ttl_seconds,
             )
-        except Exception as e:
-            if verbose:
-                logger.info(f"⚠️  Erro ao salvar cache: {e}")
+        except Exception as exc:
+            logger.warning(
+                "Erro ao salvar cache de busca para %r: %r",
+                query,
+                exc,
+                exc_info=True,
+            )
 
     def _collect_scraper_sources(self, state: _SearchState | None = None) -> list[str]:
         state = state or self._visible_state

@@ -57,7 +57,7 @@ def probe_url_playable(url: str, referrer: str | None = None, timeout: float = 5
             return False
         logger.debug(f"probe_url_playable: status {exc.response.status_code} for {url}")
         return True
-    except Exception as exc:
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         logger.debug(f"probe_url_playable: {exc!r} for {url}")
         return True
 
@@ -166,8 +166,14 @@ def play_episode_with_fallback(
         if extractor is not None:
             try:
                 candidates = normalize_candidate_urls(extractor(first, source))
-            except Exception as e:
-                logger.debug(f"[{source}] erro ao extrair vídeo: {e!r}")
+            except Exception as exc:
+                logger.warning(
+                    "[%s] failed to extract video from %s: %r",
+                    source,
+                    first,
+                    exc,
+                    exc_info=True,
+                )
                 candidates = []
             referrer_cache[idx] = entry[2] if len(entry) > 2 else first
         else:

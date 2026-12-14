@@ -110,8 +110,13 @@ def load_manga_plugins() -> dict[str, MangaScraperProtocol]:
             plugin_instance = plugin_module.load()
             if plugin_instance is not None:
                 plugins[plugin_instance.name] = plugin_instance
-        except Exception as e:
-            logger.info(f"⚠️  Falha ao carregar plugin {plugin}: {e}")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  Falha ao carregar plugin %s: %r",
+                plugin,
+                exc,
+                exc_info=True,
+            )
             continue
 
     return plugins

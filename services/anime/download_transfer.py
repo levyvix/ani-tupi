@@ -90,8 +90,14 @@ class DownloadTransferMixin:
                 return False, False
 
             return False, False
-        except (IOError, OSError, FileNotFoundError, PermissionError) as e:
-            _log().debug(f"Episode {episode_num} download error: {e}")
+        except (OSError, ValueError) as exc:
+            _log().warning(
+                "Episode %s download error for '%s': %r",
+                episode_num,
+                anime_title,
+                exc,
+                exc_info=True,
+            )
             return False, False
 
     def _download_file(
@@ -217,11 +223,17 @@ class DownloadTransferMixin:
             shutil.rmtree(temp_path, ignore_errors=True)
 
             return True
-        except Exception as e:
+        except Exception as exc:
             parsed_url = urlsplit(url)
             safe_url = f"{parsed_url.scheme}://{parsed_url.netloc}/[redacted]"
-            safe_error = str(e).replace(url, safe_url)
-            _log().error("Failed to download %s: %s", safe_url, safe_error)
+            safe_error = str(exc).replace(url, safe_url)
+            _log().error(
+                "Failed to download %s: %s (%s)",
+                safe_url,
+                safe_error,
+                type(exc).__name__,
+                exc_info=True,
+            )
             return False
 
     def _validate_file(self, file_path: Path) -> bool:

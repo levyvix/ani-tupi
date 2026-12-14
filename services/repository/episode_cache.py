@@ -69,7 +69,13 @@ def fetch_episode_batches(
         if cached and isinstance(cached, list):
             return [ScrapedEpisodes.model_validate(batch) for batch in cached]
     except Exception as exc:
-        logger.debug("Ignoring invalid episode cache: %s", exc)
+        logger.warning(
+            "Ignoring invalid episode cache for '%s' (%s): %r",
+            anime,
+            getattr(plugin, "name", "unknown"),
+            exc,
+            exc_info=True,
+        )
 
     batches = plugin.search_episodes(anime, url, params)
     if key and batches:
@@ -79,5 +85,11 @@ def fetch_episode_batches(
                     key, [batch.model_dump() for batch in batches], ttl=episode_ttl(anilist_id)
                 )
         except Exception as exc:
-            logger.debug("Cannot cache episode batches: %s", exc)
+            logger.warning(
+                "Cannot cache episode batches for '%s' (%s): %r",
+                anime,
+                getattr(plugin, "name", "unknown"),
+                exc,
+                exc_info=True,
+            )
     return batches

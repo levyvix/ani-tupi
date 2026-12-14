@@ -172,7 +172,12 @@ class DownloadQueueMixin:
                     try:
                         discovered = get_episode_url_candidates(ep_num) or []
                     except Exception as exc:
-                        logger.debug(f"Candidate discovery failed for episode {ep_num}: {exc}")
+                        logger.warning(
+                            "Candidate discovery failed for episode %s: %r",
+                            ep_num,
+                            exc,
+                            exc_info=True,
+                        )
                         discovered = []
                     known = set(candidates.setdefault(ep_num, []))
                     for candidate in discovered:
@@ -219,18 +224,28 @@ class DownloadQueueMixin:
                 # Increment attempt counter
                 task.increment_attempt()
 
-                # Download episode
+                # Download episode. Isolate unexpected worker failures so
+                # one bad episode cannot kill a worker thread or strand tasks.
                 ep_num = task.episode_number
                 url_info = episode_urls.get(ep_num)
-                success, is_valid = self._download_single_episode_with_url(
-                    anime_title,
-                    anime_dir,
-                    ep_num,
-                    url_info,
-                    headers=headers,
-                    referrer=referrer,
-                    request_timeout_seconds=request_timeout_seconds,
-                )
+                try:
+                    success, is_valid = self._download_single_episode_with_url(
+                        anime_title,
+                        anime_dir,
+                        ep_num,
+                        url_info,
+                        headers=headers,
+                        referrer=referrer,
+                        request_timeout_seconds=request_timeout_seconds,
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Unexpected worker error downloading '%s' episode %s: %r",
+                        anime_title,
+                        ep_num,
+                        exc,
+                    )
+                    success, is_valid = False, False
 
                 # Process result
                 with results_lock:

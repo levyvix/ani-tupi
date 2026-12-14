@@ -104,8 +104,13 @@ def auto_discover_anilist_id(scraper_title: str) -> list[AniListSearchResult]:
         cache.set(cache_key, [match.model_dump() for match in sorted_matches], ttl=2592000)
         return sorted_matches
 
-    except Exception as e:
-        logger.info(f"⚠️  Erro ao buscar AniList ID para '{scraper_title}': {e}")
+    except Exception as exc:
+        logger.warning(
+            "Erro ao buscar AniList ID para '%s': %r",
+            scraper_title,
+            exc,
+            exc_info=True,
+        )
         return []
 
 
@@ -206,7 +211,13 @@ def clear_discovery_cache(anime_title: str | None = None) -> int:
         try:
             cache.delete(cache_key)
             return 1
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Failed to clear discovery cache for '%s': %r",
+                anime_title,
+                exc,
+                exc_info=True,
+            )
             return 0
 
     # Clear all anilist_id entries using prefix-based clearing

@@ -49,8 +49,13 @@ def perform_scraper_search(
             if anilist_results:
                 ranking_query = anilist_results[0].title
                 anilist_reference_title = ranking_query
-        except Exception as e:
-            log.debug(f"AniList indisponível para '{used_query}': {e}")
+        except Exception as exc:
+            log.warning(
+                "AniList indisponível para '%s': %r",
+                used_query,
+                exc,
+                exc_info=True,
+            )
 
         titles_with_sources = get_ranked_titles(
             filter_by_query=used_query,

@@ -63,8 +63,9 @@ def start_manga_search(
     except MangaDexError as e:
         ui_bridge.show_warning(f"⚠️  {e.user_message}")
         return
-    except Exception as e:
-        ui_bridge.show_warning(f"❌ Erro inesperado: {e}")
+    except Exception as exc:
+        logger.warning("Erro inesperado ao buscar mangá %r: %r", search_term, exc, exc_info=True)
+        ui_bridge.show_warning(f"❌ Erro inesperado: {exc}")
         return
 
     if not results:
@@ -302,8 +303,15 @@ def handle_download_for_later(
                 all_chapters = service.get_chapters(
                     selected_manga.id, manga_url=manga_url, source=selected_source
                 )
-        except Exception as e:
-            ui_bridge.show_warning(f"❌ Erro ao carregar capítulos: {e}")
+        except Exception as exc:
+            logger.warning(
+                "Erro ao carregar capítulos de %r na fonte %s: %r",
+                selected_manga.title,
+                selected_source,
+                exc,
+                exc_info=True,
+            )
+            ui_bridge.show_warning(f"❌ Erro ao carregar capítulos: {exc}")
             return
         all_chapters.reverse()  # scraper returns descending
     else:
@@ -351,7 +359,13 @@ def handle_download_for_later(
                     menu(["✅ Continuar", "❌ Cancelar"], "Continuar com próximo capítulo?")
                     == "✅ Continuar"
                 )
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Continuar-após-falha prompt failed for %r: %r",
+                    selected_manga.title,
+                    exc,
+                    exc_info=True,
+                )
                 return False
 
         result = download_chapters_batch(

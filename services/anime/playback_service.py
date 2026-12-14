@@ -239,8 +239,14 @@ def get_episode_url_and_source(
 
                 clear_cache_by_prefix(f"video:{anilist_id}:ep:{episode}")
                 clear_cache_by_prefix(f"video:{anime_title}:ep:{episode}")
-            except Exception:
-                logger.debug("Could not invalidate stale video URL cache", exc_info=True)
+            except Exception as exc:
+                logger.debug(
+                    "Could not invalidate stale video URL cache for %s ep %d: %r",
+                    anime_title,
+                    episode,
+                    exc,
+                    exc_info=True,
+                )
 
         # Fast path: try URL pattern derivation when we have an existing player URL
         if current_player_url:
@@ -356,7 +362,13 @@ def get_episode_player_candidates(anime_title: str, episode: int) -> list[tuple[
     try:
         page_sources = rep.get_all_episode_sources(anime_title, episode)
     except Exception as exc:
-        logger.debug("Could not list sources for %s ep %s: %s", anime_title, episode, exc)
+        logger.debug(
+            "Could not list sources for %s ep %s: %r",
+            anime_title,
+            episode,
+            exc,
+            exc_info=True,
+        )
         return candidates
 
     for page_url, source in page_sources:
@@ -364,11 +376,12 @@ def get_episode_player_candidates(anime_title: str, episode: int) -> list[tuple[
             player_urls = rep.search_player_from_page(page_url, source)
         except Exception as exc:
             logger.debug(
-                "Could not extract player candidates from %s for %s ep %s: %s",
+                "Could not extract player candidates from %s for %s ep %s: %r",
                 source,
                 anime_title,
                 episode,
                 exc,
+                exc_info=True,
             )
             continue
 

@@ -150,8 +150,13 @@ class AnimesDigital:
 
             video_url = resolve_blogger_token(token)
             store_player_source(container, event, video_url)
-        except Exception as e:
-            logger.debug("Could not resolve AnimesDigital Blogger episode: %s", e)
+        except Exception as exc:
+            logger.warning(
+                "Could not resolve AnimesDigital Blogger episode from %s: %r",
+                blogger_url,
+                exc,
+                exc_info=True,
+            )
 
     @staticmethod
     def _episode_number_from_page(html_content: str, proxy_url: str) -> int | None:

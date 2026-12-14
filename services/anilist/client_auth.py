@@ -1,5 +1,9 @@
 """AniList token persistence and OAuth helpers."""
 
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 
 def load_token(client, *, settings_obj, json_module):
     """Load access token and user_id from file."""
@@ -12,7 +16,13 @@ def load_token(client, *, settings_obj, json_module):
             raw_user_id = data.get("user_id")
             client.user_id = int(raw_user_id) if raw_user_id else None  # Load user_id if exists
             return data.get("access_token")
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        logger.warning(
+            "Could not load AniList token file %s: %r",
+            token_file,
+            exc,
+            exc_info=True,
+        )
         return None
 
 
@@ -76,7 +86,7 @@ def validate_token(client, token: str, *, httpx_module, log) -> bool:
         if server_error:
             log.warning("⚠️  AniList retornou erro de servidor. O serviço pode estar fora do ar.")
             raise
-        log.debug(f"Token validation error: {e}")
+        log.debug(f"Token validation error: {e}", exc_info=True)
         return False
 
 
@@ -121,7 +131,12 @@ def authenticate(
             valid = client._validate_token(token)
         except (httpx_module.ConnectError, httpx_module.TimeoutException):
             return False
-        except Exception:
+        except Exception as exc:
+            log.warning(
+                "Não foi possível validar o token do AniList: %r",
+                exc,
+                exc_info=True,
+            )
             log.info(
                 "\n❌ Não foi possível validar o token. AniList pode estar fora do ar. Tente novamente mais tarde.\n"
             )

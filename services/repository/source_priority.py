@@ -29,7 +29,7 @@ def record_source_failure(source: str) -> None:
         try:
             get_cache().set(_cooldown_key(source), time.time() + ttl, ttl=ttl)
         except Exception as exc:
-            logger.debug("Cannot save source cooldown: %s", exc)
+            logger.debug("Cannot save source cooldown for %s: %r", source, exc, exc_info=True)
 
 
 def record_playback(anime: str, source: str, *, successful: bool) -> None:
@@ -43,7 +43,13 @@ def record_playback(anime: str, source: str, *, successful: bool) -> None:
         cache.delete(_cooldown_key(source))
         cache.set(_preferred_key(anime), source, ttl=settings.performance.default_ttl_hours * 3600)
     except Exception as exc:
-        logger.debug("Cannot save playback preference: %s", exc)
+        logger.debug(
+            "Cannot save playback preference for %s (%s): %r",
+            anime,
+            source,
+            exc,
+            exc_info=True,
+        )
 
 
 def order_sources(
@@ -67,7 +73,7 @@ def order_sources(
                 if isinstance(until, (int, float)) and until > now:
                     cooling.add(source)
     except Exception as exc:
-        logger.debug("Cannot read source preferences: %s", exc)
+        logger.debug("Cannot read source preferences for %s: %r", anime, exc, exc_info=True)
     return sorted(
         entries,
         key=lambda entry: (

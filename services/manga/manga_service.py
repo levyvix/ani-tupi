@@ -90,7 +90,13 @@ class UnifiedMangaService:
                     # For LRU, we want the most recent ones.
                     for k, v in itertools.islice(data.items(), 1000):
                         self.manga_plugin_map[k] = v
-            except Exception:
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                logger.warning(
+                    "Failed to load manga plugin metadata from %s: %r",
+                    self.metadata_file,
+                    exc,
+                    exc_info=True,
+                )
                 self.manga_plugin_map = OrderedDict()
 
     def _save_metadata(self) -> None:
@@ -100,8 +106,13 @@ class UnifiedMangaService:
             with open(self.metadata_file, "w") as f:
                 # Save all entries from current in-memory map
                 json.dump(dict(self.manga_plugin_map), f, indent=2)
-        except Exception:
-            pass  # Silently ignore save errors
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning(
+                "Failed to save manga plugin metadata to %s: %r",
+                self.metadata_file,
+                exc,
+                exc_info=True,
+            )
 
     def _record_manga_in_plugin(self, manga_id: str, plugin_name: str) -> None:
         """Record which plugin a manga was found in with LRU eviction."""
@@ -196,8 +207,15 @@ class UnifiedMangaService:
         if source is not None:
             try:
                 results = self._search_manga_from_source(query, source_name)
-            except Exception as e:
-                raise ValueError(f"Falha ao buscar em {source_name}: {e}")
+            except Exception as exc:
+                logger.warning(
+                    "Falha ao buscar mangá em %s para %r: %r",
+                    source_name,
+                    query,
+                    exc,
+                    exc_info=True,
+                )
+                raise ValueError(f"Falha ao buscar em {source_name}: {exc}") from exc
             return self._record_and_return(results, source_name) if results else []
 
         return self._search_all_sources(query, primary=source_name)
@@ -211,8 +229,14 @@ class UnifiedMangaService:
         for src in search_order:
             try:
                 results = self._search_manga_from_source(query, src)
-            except Exception as e:
-                logger.info(f"⚠️  Falha na fonte {src}: {e}")
+            except Exception as exc:
+                logger.warning(
+                    "⚠️  Falha na fonte %s para %r: %r",
+                    src,
+                    query,
+                    exc,
+                    exc_info=True,
+                )
                 continue
             if not results:
                 continue
@@ -270,10 +294,17 @@ class UnifiedMangaService:
         # Try primary source
         try:
             return self._get_chapters_from_source(manga_id, manga_url, source_name)
-        except Exception as e:
+        except Exception as exc:
+            logger.warning(
+                "Falha ao buscar capítulos em %s para mangá %s: %r",
+                source_name,
+                manga_id,
+                exc,
+                exc_info=True,
+            )
             # If specific source requested, don't try others
             if source is not None:
-                raise ValueError(f"Falha ao buscar capítulos em {source_name}: {e}")
+                raise ValueError(f"Falha ao buscar capítulos em {source_name}: {exc}") from exc
 
             # Try known plugin for this manga from metadata
             known_source = self._get_known_plugin_for_manga(manga_id)
@@ -283,8 +314,14 @@ class UnifiedMangaService:
                         f"⚠️  Falha em {source_name}, tentando fonte conhecida {known_source}..."
                     )
                     return self._get_chapters_from_source(manga_id, manga_url, known_source)
-                except Exception:
-                    pass
+                except Exception as known_error:
+                    logger.warning(
+                        "Falha ao buscar capítulos na fonte conhecida %s para mangá %s: %r",
+                        known_source,
+                        manga_id,
+                        known_error,
+                        exc_info=True,
+                    )
 
             # Try other fallback sources
             fallback_source = self._get_fallback_source(source_name)
@@ -293,10 +330,16 @@ class UnifiedMangaService:
                 try:
                     return self._get_chapters_from_source(manga_id, None, fallback_source)
                 except Exception as fallback_error:
-                    logger.info(f"⚠️  Falha no fallback {fallback_source}: {fallback_error}")
+                    logger.warning(
+                        "⚠️  Falha no fallback %s para mangá %s: %r",
+                        fallback_source,
+                        manga_id,
+                        fallback_error,
+                        exc_info=True,
+                    )
 
             # Re-raise the original error
-            raise e
+            raise
 
     def _get_chapters_from_source(
         self, manga_id: str, manga_url: str | None, source_name: str
@@ -369,7 +412,14 @@ class UnifiedMangaService:
         try:
             results = self._search_manga_from_source(manga_title, source_name)
             return len(results) > 0
-        except Exception:
+        except Exception as exc:
+            logger.debug(
+                "Falha ao verificar disponibilidade de %r em %s: %r",
+                manga_title,
+                source_name,
+                exc,
+                exc_info=True,
+            )
             return False
 
     def get_available_sources_for_manga(self, manga_title: str) -> list[str]:

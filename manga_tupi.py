@@ -213,8 +213,13 @@ def _process_local_chapter(
                     show_info("✅ Progresso sincronizado com AniList")
                     anilist_synced = True
         except Exception as exc:
-            logger.debug("AniList sync check failed for '%s': %s", manga_title, exc)
-            pass
+            logger.warning(
+                "AniList sync check failed for '%s' chapter %s: %r",
+                manga_title,
+                chapter.chapter_number,
+                exc,
+                exc_info=True,
+            )
 
         if anilist_synced and settings.manga.auto_delete_read_chapters:
             try:
@@ -224,8 +229,14 @@ def _process_local_chapter(
 
                     shutil.rmtree(chapter_folder)
                     show_info("✓ Capítulo deletado automaticamente: economizando espaço em disco")
-            except Exception as e:
-                show_warning(f"⚠️  Não foi possível deletar capítulo automaticamente: {e}")
+            except OSError as exc:
+                logger.warning(
+                    "Não foi possível deletar automaticamente o capítulo de '%s': %r",
+                    manga_title,
+                    exc,
+                    exc_info=True,
+                )
+                show_warning(f"⚠️  Não foi possível deletar capítulo automaticamente: {exc}")
 
         if reader_process:
             show_info("📖 Feche o leitor de PDF para continuar.")
@@ -285,8 +296,14 @@ def _handle_search_flow(service: UnifiedMangaService) -> None:
     except MangaDexError as e:
         show_warning(e.user_message)
         return
-    except Exception as e:
-        show_error(f"Erro inesperado: {e}")
+    except Exception as exc:
+        logger.warning(
+            "Erro inesperado ao buscar mangá %r: %r",
+            search_term,
+            exc,
+            exc_info=True,
+        )
+        show_error(f"Erro inesperado: {exc}")
         return
 
     if not results:

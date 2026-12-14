@@ -34,7 +34,8 @@ class MugiwarasOficial:
             self._driver = SeleniumWebDriver()
         try:
             return self._driver.fetch(url, **kwargs)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Mugiwaras fetch failed for %s; closing driver: %r", url, exc)
             self.close()
             raise
 
@@ -104,14 +105,25 @@ class MugiwarasOficial:
                             "latest_chapter": latest_chapter_text,
                         }
                     )
-                except Exception:
+                except Exception as exc:
                     # Skip malformed entries
+                    logger.warning(
+                        "Mugiwaras skipping malformed search entry for %r: %r",
+                        query,
+                        exc,
+                        exc_info=True,
+                    )
                     continue
 
             return results
 
-        except Exception as e:
-            logger.info(f"⚠️  Erro ao buscar mangá: {e}")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  Erro ao buscar mangá %r: %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             return []
 
     def get_chapters(self, manga_id: str, manga_url: str) -> list[dict[str, Any]]:
@@ -200,7 +212,13 @@ class MugiwarasOficial:
                                 "url": chapter_url,
                             }
                         )
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning(
+                            "Mugiwaras skipping malformed chapter entry for %r: %r",
+                            manga_id,
+                            exc,
+                            exc_info=True,
+                        )
                         continue
 
                 # Sort chapters by number (descending - latest first)
@@ -208,12 +226,24 @@ class MugiwarasOficial:
 
                 return chapters
 
-            except Exception as e:
+            except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:
-                    logger.info(f"⚠️  Erro ao buscar capítulos (após {max_retries} tentativas): {e}")
+                    logger.warning(
+                        "⚠️  Erro ao buscar capítulos de %r (após %d tentativas): %r",
+                        manga_url,
+                        max_retries,
+                        exc,
+                        exc_info=True,
+                    )
                     return []
-                logger.info(f"⚠️  Erro ao buscar capítulos (tentativa {retry_count}): {e}")
+                logger.warning(
+                    "⚠️  Erro ao buscar capítulos de %r (tentativa %d): %r",
+                    manga_url,
+                    retry_count,
+                    exc,
+                    exc_info=True,
+                )
 
         return []
 
@@ -260,14 +290,24 @@ class MugiwarasOficial:
 
                 return self._enumerate_pages(first_url)
 
-            except Exception as e:
+            except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:
-                    logger.info(
-                        f"⚠️  Erro ao buscar páginas do capítulo (após {max_retries} tentativas): {e}"
+                    logger.warning(
+                        "⚠️  Erro ao buscar páginas do capítulo %r (após %d tentativas): %r",
+                        chapter_url,
+                        max_retries,
+                        exc,
+                        exc_info=True,
                     )
                     return []
-                logger.info(f"⚠️  Erro ao buscar páginas do capítulo (tentativa {retry_count}): {e}")
+                logger.warning(
+                    "⚠️  Erro ao buscar páginas do capítulo %r (tentativa %d): %r",
+                    chapter_url,
+                    retry_count,
+                    exc,
+                    exc_info=True,
+                )
 
         return []
 

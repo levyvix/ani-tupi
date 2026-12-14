@@ -155,8 +155,14 @@ class VideoPlayer:
 
             return result
 
-        except Exception as e:
-            logger.info(f"⚠️  IPC playback unavailable: {e}. Using MPV without IPC.")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  IPC playback unavailable for %s ep %s: %r. Using MPV without IPC.",
+                anime_title,
+                episode_number,
+                exc,
+                exc_info=True,
+            )
 
             # Clean up any dangling process
             if mpv_process and mpv_process.poll() is None:
@@ -186,8 +192,13 @@ class VideoPlayer:
         try:
             exit_code = self.play_video_raw(url, debug=debug, referrer=referrer)
             return VideoPlaybackResult(exit_code=exit_code, action="quit", data=None)
-        except Exception as e:
-            logger.info(f"⚠️  Playback error: {e}")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  Playback error for %s: %r",
+                url,
+                exc,
+                exc_info=True,
+            )
             return VideoPlaybackResult(exit_code=2, action="quit", data=None)
 
     def play_video_raw(
@@ -231,8 +242,13 @@ class VideoPlayer:
             return 3
         except FileNotFoundError as e:
             raise OSError("Error: 'mpv' is not installed or not found in PATH.") from e
-        except Exception as e:
-            logger.info(f"⚠️  MPV error: {e}")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  MPV error for %s: %r",
+                url,
+                exc,
+                exc_info=True,
+            )
             return 2
 
     # ------------------------------------------------------------------

@@ -159,8 +159,14 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
         if result.successful > 0:
             logger.info(f"✅ {result.successful} episódio(s) baixado(s) com sucesso!")
             logger.info(f"   Localização: {service.download_dir / ctx.anime_title}")
-    except Exception as e:
-        logger.info(f"❌ Erro ao baixar: {e}")
+    except Exception as exc:
+        logger.warning(
+            "❌ Erro ao baixar '%s' (intervalo %s): %r",
+            ctx.anime_title,
+            range_input,
+            exc,
+            exc_info=True,
+        )
 
 
 def _delete_watched_local_episode(
@@ -189,8 +195,14 @@ def _delete_watched_local_episode(
         if older:
             logger.info(f"🗑️  Episódios antigos apagados: {', '.join(map(str, older))}")
         return episode_number in deleted
-    except Exception as e:
-        logger.info(f"⚠️  Erro ao deletar arquivo: {e}")
+    except Exception as exc:
+        logger.warning(
+            "⚠️  Erro ao deletar arquivo local de '%s' ep %s: %r",
+            anime_title,
+            episode_number,
+            exc,
+            exc_info=True,
+        )
         return False
 
 

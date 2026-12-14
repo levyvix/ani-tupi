@@ -9,6 +9,8 @@ This service supports the "Novos Episódios" (New Episodes) tab feature by:
 - Returning structured AiringAnimeEntry objects for display
 """
 
+from pydantic import ValidationError
+
 from utils.logging import get_logger
 import time
 from datetime import datetime, UTC
@@ -138,9 +140,13 @@ class AiringEpisodesService:
         if cached:
             try:
                 return [AiringAnimeEntry.model_validate(item) for item in cached]
-            except Exception as exc:
-                logger.debug("Failed to validate cached airing entries: %s", exc)
-                pass
+            except (ValidationError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to validate cached airing entries for user %s: %r",
+                    self.client.user_id,
+                    exc,
+                    exc_info=True,
+                )
 
         # Fetch raw API entries
         entries = self.client.get_airing_episodes_for_watching()

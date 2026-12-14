@@ -338,6 +338,7 @@ class Dattebayo:
                 return
             raise ValueError("Falha ao armazenar fonte de vídeo do Dattebayo")
         except Exception as exc:
+            logger.debug("Dattebayo extraction failed for %s: %r", url, exc, exc_info=True)
             raise type(exc)(f"Dattebayo: {exc}") from exc
 
 

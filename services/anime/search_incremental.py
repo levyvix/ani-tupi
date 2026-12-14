@@ -309,8 +309,6 @@ def incremental_search_anime(
                     current_results = state.get_current().results
                     break
                 raise
-            except Exception:
-                raise
 
         else:
             # Subsequent iterations: filter base results instead of re-searching
@@ -424,8 +422,6 @@ def incremental_search_anime(
                     state.go_back()
                     current_results = state.get_current().results
                     break
-                raise
-            except Exception:
                 raise
 
             # Check stopping condition only when results exist. Empty prefixes

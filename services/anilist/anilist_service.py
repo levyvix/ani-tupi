@@ -84,7 +84,13 @@ def get_scraper_cache(anime_title: str):
 
         return None
 
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Failed to read scraper cache for '%s': %r",
+            anime_title,
+            exc,
+            exc_info=True,
+        )
         return None
 
 
@@ -113,8 +119,13 @@ def set_scraper_cache(anime_title: str, episode_count: int, episode_urls: list[s
         # Save to unified cache system
         cache_obj.set(cache_key, episode_urls, ttl=episode_ttl(anilist_id))
 
-    except Exception:
-        pass  # Silent fail - cache is optional
+    except Exception as exc:
+        logger.warning(
+            "Failed to write scraper cache for '%s': %r",
+            anime_title,
+            exc,
+            exc_info=True,
+        )
 
 
 # === Sincronização de progresso ===

@@ -21,6 +21,9 @@ from scrapers.core.search_deadline import (
     remaining_search_time,
     sleep_with_search_deadline,
 )
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 USER_AGENTS = [
@@ -44,8 +47,8 @@ def _quit_driver(driver) -> None:
         return
     try:
         driver.quit()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Failed to quit WebDriver cleanly: %r", exc, exc_info=True)
 
 
 class SeleniumWebDriver:
@@ -113,8 +116,8 @@ class SeleniumWebDriver:
                 "Page.addScriptToEvaluateOnNewDocument",
                 {"source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"},
             )
-        except Exception:
-            pass
+        except WebDriverException as exc:
+            logger.debug("Could not install webdriver stealth script: %r", exc, exc_info=True)
 
     def fetch(
         self, url: str, wait_selector: str | None = None, max_retries: int = 2
@@ -198,7 +201,12 @@ class SeleniumWebDriver:
                 break
             except SearchDeadlineExceeded:
                 raise
-            except Exception:
+            except (WebDriverException, OSError, ValueError) as exc:
+                logger.debug(
+                    "Stopped waiting for Cloudflare challenge after driver error: %r",
+                    exc,
+                    exc_info=True,
+                )
                 break
 
     def fetch_json(self, url: str, referer: str | None = None) -> dict | None:
@@ -215,8 +223,15 @@ class SeleniumWebDriver:
                 self.driver.get(referer)
                 sleep_with_search_deadline(random.uniform(0.5, 1.0))
                 self._wait_for_cloudflare_challenge()
-            except Exception:
-                pass
+            except SearchDeadlineExceeded:
+                raise
+            except (WebDriverException, OSError, ValueError) as exc:
+                logger.debug(
+                    "Could not preload referer %s before fetch_json: %r",
+                    referer,
+                    exc,
+                    exc_info=True,
+                )
 
         # Use browser's fetch with credentials to reuse cf_clearance cookies
         script = """
@@ -233,7 +248,15 @@ class SeleniumWebDriver:
             if not result or result.get("status") != 200:
                 return None
             return _json.loads(result.get("text", ""))
-        except Exception:
+        except SearchDeadlineExceeded:
+            raise
+        except (WebDriverException, OSError, ValueError, TypeError) as exc:
+            logger.debug(
+                "fetch_json failed for %s: %r",
+                url,
+                exc,
+                exc_info=True,
+            )
             return None
 
     def close(self) -> None:

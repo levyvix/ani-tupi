@@ -194,9 +194,14 @@ def open_pdf_reader(pdf_path: Path) -> subprocess.Popen | None:
         logger.info(f"⚠️  Erro: {error_message}")
         logger.info(f"   PDF salvo em: {pdf_path}")
         return None
-    except Exception as e:
-        error_message = f"Unexpected error launching {reader}. Error: {e}"
-        logger.error(error_message)
-        logger.info(f"⚠️  Erro ao abrir {reader}: {e}")
+    except Exception as exc:
+        error_message = f"Unexpected error launching {reader}. Error: {exc}"
+        logger.error(
+            "%s (pdf=%s)",
+            error_message,
+            pdf_path,
+            exc_info=True,
+        )
+        logger.info(f"⚠️  Erro ao abrir {reader}: {exc}")
         logger.info(f"   PDF salvo em: {pdf_path}")
         return None

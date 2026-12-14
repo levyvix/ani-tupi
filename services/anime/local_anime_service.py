@@ -429,8 +429,13 @@ class LocalAnimeService:
                     del db.anime[anime_title]
                     self._save_database_unlocked(db)
                 return True
-        except Exception as e:
-            logger.error(f"Failed to delete anime {anime_title}: {e}")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.error(
+                "Failed to delete anime %s: %r",
+                anime_title,
+                exc,
+                exc_info=True,
+            )
             return False
 
     def clear_corrupted_episodes(self, anime_title: str) -> list[int]:
@@ -495,8 +500,13 @@ class LocalAnimeService:
             with open(self.db_path) as f:
                 data = json.load(f)
                 return AnimeDownloadDatabase.model_validate(data)
-        except Exception as e:
-            logger.error(f"Failed to load download database: {e}")
+        except (OSError, ValueError, TypeError) as exc:
+            logger.error(
+                "Failed to load download database %s: %r",
+                self.db_path,
+                exc,
+                exc_info=True,
+            )
             return AnimeDownloadDatabase()
 
     def _save_database(self, db: AnimeDownloadDatabase) -> None:
@@ -510,8 +520,13 @@ class LocalAnimeService:
             with open(self.db_path, "w") as f:
                 json.dump(db.model_dump(mode="json"), f, indent=2, default=str)
             logger.debug(f"Saved download database: {self.db_path}")
-        except Exception as e:
-            logger.error(f"Failed to save download database: {e}")
+        except (OSError, TypeError, ValueError) as exc:
+            logger.error(
+                "Failed to save download database %s: %r",
+                self.db_path,
+                exc,
+                exc_info=True,
+            )
 
     def _save_database_unlocked(self, db: AnimeDownloadDatabase) -> None:
         """Persist a database while the caller already owns the catalog lock."""

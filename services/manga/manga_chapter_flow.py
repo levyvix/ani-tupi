@@ -59,8 +59,15 @@ def _prepare_chapter_pdf(selected_manga, selected_chapter, selected_source, serv
     except MangaDexError as e:
         ui_bridge.show_warning(f"⚠️  {e.user_message}")
         return None
-    except Exception as e:
-        ui_bridge.show_warning(f"❌ Erro ao carregar páginas: {e}")
+    except Exception as exc:
+        logger.warning(
+            "Erro ao carregar páginas do capítulo %s de %r: %r",
+            selected_chapter.number,
+            selected_manga.title,
+            exc,
+            exc_info=True,
+        )
+        ui_bridge.show_warning(f"❌ Erro ao carregar páginas: {exc}")
         return None
 
     if not pages:
@@ -82,8 +89,15 @@ def _prepare_chapter_pdf(selected_manga, selected_chapter, selected_source, serv
             logger.info("🗑️  Imagens removidas (mantendo apenas PDF)")
         logger.info(f"✓ PDF criado: {pdf_path}")
         return pdf_path
-    except Exception as e:
-        ui_bridge.show_warning(f"❌ Erro ao processar capítulo: {e}")
+    except Exception as exc:
+        logger.warning(
+            "Erro ao processar capítulo %s de %r: %r",
+            selected_chapter.number,
+            selected_manga.title,
+            exc,
+            exc_info=True,
+        )
+        ui_bridge.show_warning(f"❌ Erro ao processar capítulo: {exc}")
         if output_path.exists():
             for f in output_path.glob("*"):
                 f.unlink(missing_ok=True)
@@ -133,10 +147,26 @@ def _sync_read_to_anilist(selected_manga, selected_chapter, pdf_path, menu) -> N
                 ui_bridge.show_info(
                     "✓ Capítulo deletado automaticamente: economizando espaço em disco"
                 )
-            except Exception as e:
-                ui_bridge.show_warning(f"⚠️  Não foi possível deletar capítulo automaticamente: {e}")
-    except Exception as e:
-        ui_bridge.show_warning(f"⚠️  Erro ao sincronizar com AniList: {e}")
+            except Exception as exc:
+                logger.warning(
+                    "Não foi possível deletar automaticamente o capítulo %s de %r: %r",
+                    selected_chapter.number,
+                    selected_manga.title,
+                    exc,
+                    exc_info=True,
+                )
+                ui_bridge.show_warning(
+                    f"⚠️  Não foi possível deletar capítulo automaticamente: {exc}"
+                )
+    except Exception as exc:
+        logger.warning(
+            "Erro ao sincronizar capítulo %s de %r com AniList: %r",
+            selected_chapter.number,
+            selected_manga.title,
+            exc,
+            exc_info=True,
+        )
+        ui_bridge.show_warning(f"⚠️  Erro ao sincronizar com AniList: {exc}")
 
 
 def _process_chapter(

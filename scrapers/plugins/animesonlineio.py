@@ -114,8 +114,11 @@ class AnimesOnlineIO:
 
             if not found:
                 raise ValueError("No playable source in AnimesOnlineIO episode page")
-        except Exception as e:
-            raise type(e)(f"AnimesOnlineIO: {e}") from e
+        except Exception as exc:
+            logger.debug(
+                "AnimesOnlineIO player extraction failed for %s: %r", url, exc, exc_info=True
+            )
+            raise type(exc)(f"AnimesOnlineIO: {exc}") from exc
 
     def _extract_embed_urls(self, soup: BeautifulSoup) -> list[str]:
         urls = []
@@ -178,8 +181,13 @@ class AnimesOnlineIO:
             if not streams:
                 raise ValueError("No jwplayer sources in embed payload")
             return streams
-        except Exception as e:
-            logger.debug(f"AnimesOnlineIO embed resolve failed for '{embed_url}': {e}")
+        except Exception as exc:
+            logger.warning(
+                "AnimesOnlineIO embed resolve failed for '%s': %r",
+                embed_url,
+                exc,
+                exc_info=True,
+            )
             return []
 
     @staticmethod
@@ -250,7 +258,13 @@ class AnimesOnlineIO:
             )
             location = r.headers.get("location", "")
             return location if location.startswith("http") else url
-        except (httpx.HTTPError, Exception):
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            logger.debug(
+                "Could not resolve googlevideo redirector %s: %r",
+                url,
+                exc,
+                exc_info=True,
+            )
             return url
 
     @staticmethod

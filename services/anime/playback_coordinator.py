@@ -31,7 +31,15 @@ def safe_plugin_call(plugin_func, url, container: list, event: Event) -> bool:
     try:
         plugin_func(url, container, event)
         return bool(container)
-    except Exception:
+    except Exception as exc:
+        source = getattr(getattr(plugin_func, "__self__", None), "name", "unknown")
+        logger.warning(
+            "Plugin '%s' failed to extract a video from %s: %r",
+            source,
+            url,
+            exc,
+            exc_info=True,
+        )
         return False
 
 
@@ -151,7 +159,14 @@ class PlaybackCoordinator:
                     f"   ℹ️  Usando vídeo em cache (válido por {settings.performance.video_url_cache_ttl_seconds // 60} min)"
                 )
                 return cached_url
-        except Exception:
+        except Exception as exc:
+            logger.debug(
+                "Could not read cached video URL for %s ep %d: %r",
+                anime,
+                episode_num,
+                exc,
+                exc_info=True,
+            )
             dc = None
             cache_key_full = None
 
@@ -232,8 +247,14 @@ class PlaybackCoordinator:
                         # This source timed out, try next
                         logger.info(f"   ⏱️  {source} timeout (> {timeout}s)")
                         continue
-                    except Exception:
-                        # This source failed, try next
+                    except Exception as exc:
+                        logger.warning(
+                            "Source '%s' failed while extracting %s: %r",
+                            source,
+                            url,
+                            exc,
+                            exc_info=True,
+                        )
                         continue
 
             # Get video URL if found, otherwise return None
@@ -247,8 +268,14 @@ class PlaybackCoordinator:
                         video_url,
                         ttl=settings.performance.video_url_cache_ttl_seconds,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "Could not cache video URL for %s ep %d: %r",
+                        anime,
+                        episode_num,
+                        exc,
+                        exc_info=True,
+                    )
 
             return video_url
 
@@ -270,22 +297,18 @@ class PlaybackCoordinator:
             logger.warning(f"Source '{source_name}' not registered, cannot extract video")
             return []
 
-        try:
-            container = []
-            event = Event()
+        container = []
+        event = Event()
 
-            success = safe_plugin_call(
-                self.sources[source_name].search_player_src,
-                page_url,
-                container,
-                event,
-            )
+        success = safe_plugin_call(
+            self.sources[source_name].search_player_src,
+            page_url,
+            container,
+            event,
+        )
 
-            if success and container:
-                return list(container)
-            if not success:
-                logger.debug(f"No video URL extracted for {source_name}")
-            return []
-        except Exception as e:
-            logger.warning(f"Exception extracting video from {source_name}: {e}")
-            return []
+        if success and container:
+            return list(container)
+        if not success:
+            logger.debug(f"No video URL extracted for {source_name}")
+        return []

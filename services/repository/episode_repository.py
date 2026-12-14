@@ -460,10 +460,11 @@ class EpisodeRepository:
                         with self._failure_lock:
                             self.last_search_failures[anime].append((source_name, str(exc)))
                         logger.warning(
-                            "Failed to load episodes for '%s' from source '%s': %s",
+                            "Failed to load episodes for '%s' from source '%s': %r",
                             anime,
                             source_name,
                             exc,
+                            exc_info=True,
                         )
 
                 th = Thread(
