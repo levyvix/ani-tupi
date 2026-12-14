@@ -57,7 +57,13 @@ def _episode_seasons(repository: Any, title: str, source: str, url: str, params:
     try:
         batches = plugin.search_episodes(title, url, params) or []
     except Exception as exc:
-        logger.info("Não foi possível consultar temporadas de %s: %s", source, exc)
+        logger.warning(
+            "Não foi possível consultar temporadas de %s para %r: %r",
+            source,
+            title,
+            exc,
+            exc_info=True,
+        )
         return [1]
     seasons = {
         season
@@ -81,7 +87,12 @@ def _source_items_from_hierarchical_search(
 
         search = contextual_incremental_search(title, reference_title=title)
     except Exception as exc:
-        logger.info("Busca hierárquica indisponível para %s: %s", title, exc)
+        logger.warning(
+            "Busca hierárquica indisponível para %s: %r",
+            title,
+            exc,
+            exc_info=True,
+        )
         return None
 
     snapshot = getattr(search, "search_results", None)
@@ -177,7 +188,12 @@ class AiringDownloadConfigurationService:
                         for result in getattr(results, "results", ())
                     ]
         except Exception as exc:
-            logger.info("Busca sem resultado para %s: %s", anime_title, exc)
+            logger.warning(
+                "Busca sem resultado para %s: %r",
+                anime_title,
+                exc,
+                exc_info=True,
+            )
             return []
 
         source_requests: list[tuple[str, str, str, dict]] = []

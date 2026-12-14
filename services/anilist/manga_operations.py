@@ -268,8 +268,18 @@ class MangaOperationsMixin(ClientOperationsRequired):  # type: ignore[misc]
             # "completed"/"finished" → silent recovery; others → log and return False
             error_msg = str(e).lower()
             if "completed" in error_msg or "finished" in error_msg:
-                # Silently handle COMPLETED status - user needs to change status manually
+                logger.info(
+                    "Manga manga_id=%d is already COMPLETED on AniList. Ignoring progress update.",
+                    manga_id,
+                )
                 return False
+            logger.warning(
+                "Failed to update manga progress for manga_id=%d chapter=%d: %s",
+                manga_id,
+                chapter,
+                e,
+                exc_info=True,
+            )
             return False
 
     def add_manga_to_list(self, manga_id: int, status: str = "CURRENT") -> bool:

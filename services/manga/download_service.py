@@ -121,8 +121,15 @@ def download_chapter(
             pages = service.get_chapter_pages(
                 chapter.id, chapter_url=chapter_url, source=selected_source
             )
-        except Exception as e:
-            error_msg = f"Falha ao buscar páginas do capítulo {chapter.number}: {str(e)}"
+        except Exception as exc:
+            logger.warning(
+                "Falha ao buscar páginas do capítulo %s (fonte %s): %r",
+                chapter.number,
+                selected_source,
+                exc,
+                exc_info=True,
+            )
+            error_msg = f"Falha ao buscar páginas do capítulo {chapter.number}: {str(exc)}"
             if config.debug_download_failures:
                 logger.info(f"  ❌ {error_msg}")
             return False, error_msg
@@ -167,8 +174,15 @@ def download_chapter(
                 pdf_path,
                 quality=config.pdf_quality,
             )
-        except Exception as e:
-            return False, f"Falha ao criar PDF para capítulo {chapter.number}: {str(e)}"
+        except Exception as exc:
+            logger.warning(
+                "Falha ao criar PDF do capítulo %s de %r: %r",
+                chapter.number,
+                selected_manga.title,
+                exc,
+                exc_info=True,
+            )
+            return False, f"Falha ao criar PDF para capítulo {chapter.number}: {str(exc)}"
 
         # Delete images if configured
         if config.delete_images_after_pdf:
@@ -190,8 +204,14 @@ def download_chapter(
         logger.info(f"✓ Capítulo {chapter.number} baixado ({file_size_mb:.1f} MB)")
         return True, ""
 
-    except Exception as e:
-        return False, f"Erro ao baixar capítulo {chapter.number}: {e}"
+    except Exception as exc:
+        logger.exception(
+            "Erro ao baixar capítulo %s de %r: %r",
+            chapter.number,
+            selected_manga.title,
+            exc,
+        )
+        return False, f"Erro ao baixar capítulo {chapter.number}: {exc}"
 
 
 def download_chapters_batch(
@@ -284,8 +304,13 @@ def download_chapters_batch(
                 else:
                     logger.info(f"❌ {error_msg}")
                     result.failed_chapters.append(chapter.number)
-            except Exception as e:
-                logger.info(f"❌ Erro inesperado no capítulo {chapter.number}: {e}")
+            except Exception as exc:
+                logger.exception(
+                    "Erro inesperado no worker do capítulo %s de %r: %r",
+                    chapter.number,
+                    selected_manga.title,
+                    exc,
+                )
                 result.failed_chapters.append(chapter.number)
             if on_progress is not None:
                 on_progress(result.successful, result.failed_chapters)
@@ -443,8 +468,16 @@ def download_images(pages: list, output_path: Path, config) -> int:
 
                 img_path.write_bytes(img_data)
                 valid_downloads += 1
-            except Exception as e:
-                failed_pages.append(f"Page {i}: {type(e).__name__} - {str(e)}")
+            except Exception as exc:
+                logger.warning(
+                    "Falha ao baixar página %d de %d (%s): %r",
+                    i + 1,
+                    len(pages),
+                    url,
+                    exc,
+                    exc_info=True,
+                )
+                failed_pages.append(f"Page {i}: {type(exc).__name__} - {str(exc)}")
                 continue
         else:
             valid_downloads += 1

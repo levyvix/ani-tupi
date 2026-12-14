@@ -111,8 +111,9 @@ class Goyabu:
                 return
 
             raise ValueError("No playable video source found in Goyabu episode")
-        except Exception as e:
-            raise type(e)(f"Goyabu: {e}") from e
+        except Exception as exc:
+            logger.debug("Goyabu extraction failed for %s: %r", url, exc, exc_info=True)
+            raise type(exc)(f"Goyabu: {exc}") from exc
 
 
 def load(register) -> None:

@@ -43,8 +43,14 @@ def research_manga_in_new_source(
                 return selected_manga
         except (ConnectionError, TimeoutError) as e:
             log.debug(f"Fonte indisponível: {e}")
-        except Exception as e:
-            log.warning(f"Erro inesperado ao carregar capítulos: {e}")
+        except Exception as exc:
+            log.warning(
+                "Erro inesperado ao carregar capítulos de %s para '%s': %r",
+                new_source,
+                selected_manga.title,
+                exc,
+                exc_info=True,
+            )
 
         with progress(f"Buscando '{selected_manga.title}' em {new_source}..."):
             results = service.search_manga(selected_manga.title, source=new_source)
@@ -81,8 +87,14 @@ def research_manga_in_new_source(
                 "status": best_match.status,
             }
         )
-    except Exception as e:
-        log.info(f"⚠️  Erro ao buscar em {new_source}: {e}")
+    except Exception as exc:
+        log.warning(
+            "⚠️  Erro ao buscar '%s' em %s: %r",
+            selected_manga.title,
+            new_source,
+            exc,
+            exc_info=True,
+        )
         return selected_manga
 
 
@@ -111,7 +123,13 @@ def resume_from_other_source(
             with progress(f"Procurando capítulo {chapter_num} em {src}..."):
                 chapters = service.get_chapters(src_id, manga_url=manga_url, source=src)
         except Exception as exc:
-            log.debug("Failed to get chapters from source '%s': %s", src, exc)
+            log.debug(
+                "Failed to get chapters from source '%s' for chapter %s: %r",
+                src,
+                chapter_num,
+                exc,
+                exc_info=True,
+            )
             continue
         if not chapters:
             continue
@@ -206,7 +224,12 @@ def get_anilist_progress(selected_manga, *, client, match_progress, log) -> int 
         manga_list = client.get_user_manga_list("CURRENT")
         return match_progress(manga_list, selected_manga.title, client.format_title)
     except Exception as exc:
-        log.debug("Failed to get AniList progress for '%s': %s", selected_manga.title, exc)
+        log.warning(
+            "Failed to get AniList progress for '%s': %r",
+            selected_manga.title,
+            exc,
+            exc_info=True,
+        )
         return None
 
 
@@ -248,11 +271,24 @@ def load_chapters_with_fallback(
                         ui.show_info(f"✓ Usando fonte alternativa: {fallback_source}")
                         return chapters, fallback_source, manga_url, updated_manga
             except Exception as exc:
-                log.debug("Fallback source '%s' failed: %s", fallback_source, exc)
+                log.warning(
+                    "Fallback source '%s' failed for '%s': %r",
+                    fallback_source,
+                    selected_manga.title,
+                    exc,
+                    exc_info=True,
+                )
                 continue
         return None, selected_source, manga_url, selected_manga
-    except Exception as e:
-        ui.show_warning(f"❌ Erro ao carregar capítulos: {e}")
+    except Exception as exc:
+        log.warning(
+            "Erro ao carregar capítulos de '%s' em %s: %r",
+            selected_manga.title,
+            selected_source,
+            exc,
+            exc_info=True,
+        )
+        ui.show_warning(f"❌ Erro ao carregar capítulos: {exc}")
         return None, selected_source, manga_url, selected_manga
 
 

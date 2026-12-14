@@ -1,6 +1,9 @@
 """AniList GraphQL transport and viewer query helpers."""
 
 from models.models import AniListViewerInfo
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 def execute_query(
@@ -102,7 +105,8 @@ def get_viewer_info(client) -> AniListViewerInfo | None:
         if viewer_data:
             return AniListViewerInfo.model_validate(viewer_data)
         return None
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to fetch AniList viewer info: %r", exc, exc_info=True)
         return None
 
 

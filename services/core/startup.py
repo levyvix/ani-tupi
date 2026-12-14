@@ -32,7 +32,12 @@ def _run_task(task: Callable[[], None]) -> None:
     try:
         task()
     except Exception as exc:
-        logger.debug("Falha na tarefa de inicialização {}: {}", task.__name__, exc)
+        logger.warning(
+            "Falha na tarefa de inicialização %s: %r",
+            task.__name__,
+            exc,
+            exc_info=True,
+        )
 
 
 def start_background_tasks(check_updates: Callable[[], None]) -> list[Thread]:

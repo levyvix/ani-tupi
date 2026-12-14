@@ -2,6 +2,10 @@
 
 import re
 
+from utils.logging import get_logger
+
+logger = get_logger(__name__)
+
 _ANIDRIVE_TOKEN_RE = re.compile(r"https://anidrive\.click/token/[A-Za-z0-9_-]+(?:\?prime)?")
 
 _IMAGESKILL_MARKERS = ("imagesskill.com", "cdn.imagesskill.com")
@@ -67,8 +71,13 @@ def resolve_anidrive_referrer(video_url: str, episode_referrer: str | None) -> s
         if token:
             _anidrive_referrer_cache[episode_referrer] = token
             return token
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(
+            "Could not resolve AniDrive token referrer from %s: %r",
+            episode_referrer,
+            exc,
+            exc_info=True,
+        )
     return episode_referrer
 
 

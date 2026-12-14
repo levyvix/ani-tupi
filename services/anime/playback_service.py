@@ -81,7 +81,15 @@ def safe_plugin_call(plugin_func, url, container: list, event: Event) -> bool:
     try:
         plugin_func(url, container, event)
         return bool(container)
-    except Exception:
+    except Exception as exc:
+        source = getattr(getattr(plugin_func, "__self__", None), "name", "unknown")
+        logger.warning(
+            "Plugin '%s' failed to extract a video from %s: %r",
+            source,
+            url,
+            exc,
+            exc_info=True,
+        )
         return False
 
 
@@ -201,7 +209,14 @@ class PlaybackCoordinator:
                     f"   ℹ️  Usando vídeo em cache (válido por {settings.performance.video_url_cache_ttl_seconds // 60} min)"
                 )
                 return cached_url
-        except Exception:
+        except Exception as exc:
+            logger.debug(
+                "Could not read cached video URL for %s ep %d: %r",
+                anime,
+                episode_num,
+                exc,
+                exc_info=True,
+            )
             dc = None
             cache_key_full = None
 
@@ -282,8 +297,14 @@ class PlaybackCoordinator:
                         # This source timed out, try next
                         logger.info(f"   ⏱️  {source} timeout (> {timeout}s)")
                         continue
-                    except Exception:
-                        # This source failed, try next
+                    except Exception as exc:
+                        logger.warning(
+                            "Source '%s' failed while extracting %s: %r",
+                            source,
+                            url,
+                            exc,
+                            exc_info=True,
+                        )
                         continue
 
             # Get video URL if found, otherwise return None
@@ -297,8 +318,14 @@ class PlaybackCoordinator:
                         video_url,
                         ttl=settings.performance.video_url_cache_ttl_seconds,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "Could not cache video URL for %s ep %d: %r",
+                        anime,
+                        episode_num,
+                        exc,
+                        exc_info=True,
+                    )
 
             return video_url
 
@@ -320,25 +347,21 @@ class PlaybackCoordinator:
             logger.warning(f"Source '{source_name}' not registered, cannot extract video")
             return []
 
-        try:
-            container = []
-            event = Event()
+        container = []
+        event = Event()
 
-            success = safe_plugin_call(
-                self.sources[source_name].search_player_src,
-                page_url,
-                container,
-                event,
-            )
+        success = safe_plugin_call(
+            self.sources[source_name].search_player_src,
+            page_url,
+            container,
+            event,
+        )
 
-            if success and container:
-                return list(container)
-            if not success:
-                logger.debug(f"No video URL extracted for {source_name}")
-            return []
-        except Exception as e:
-            logger.warning(f"Exception extracting video from {source_name}: {e}")
-            return []
+        if success and container:
+            return list(container)
+        if not success:
+            logger.debug(f"No video URL extracted for {source_name}")
+        return []
 
 
 # === Fallback de fonte ===
@@ -383,7 +406,7 @@ def probe_url_playable(url: str, referrer: str | None = None, timeout: float = 5
             return False
         logger.debug(f"probe_url_playable: status {exc.response.status_code} for {url}")
         return True
-    except Exception as exc:
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         logger.debug(f"probe_url_playable: {exc!r} for {url}")
         return True
 
@@ -492,8 +515,14 @@ def play_episode_with_fallback(
         if extractor is not None:
             try:
                 candidates = _normalize_candidate_urls(extractor(first, source))
-            except Exception as e:
-                logger.debug(f"[{source}] erro ao extrair vídeo: {e!r}")
+            except Exception as exc:
+                logger.warning(
+                    "[%s] failed to extract video from %s: %r",
+                    source,
+                    first,
+                    exc,
+                    exc_info=True,
+                )
                 candidates = []
             referrer_cache[idx] = entry[2] if len(entry) > 2 else first
         else:
@@ -824,8 +853,14 @@ def get_episode_url_and_source(
 
                 clear_cache_by_prefix(f"video:{anilist_id}:ep:{episode}")
                 clear_cache_by_prefix(f"video:{anime_title}:ep:{episode}")
-            except Exception:
-                logger.debug("Could not invalidate stale video URL cache", exc_info=True)
+            except Exception as exc:
+                logger.debug(
+                    "Could not invalidate stale video URL cache for %s ep %d: %r",
+                    anime_title,
+                    episode,
+                    exc,
+                    exc_info=True,
+                )
 
         # Fast path: try URL pattern derivation when we have an existing player URL
         if current_player_url:
@@ -941,7 +976,13 @@ def get_episode_player_candidates(anime_title: str, episode: int) -> list[tuple[
     try:
         page_sources = rep.get_all_episode_sources(anime_title, episode)
     except Exception as exc:
-        logger.debug("Could not list sources for %s ep %s: %s", anime_title, episode, exc)
+        logger.debug(
+            "Could not list sources for %s ep %s: %r",
+            anime_title,
+            episode,
+            exc,
+            exc_info=True,
+        )
         return candidates
 
     for page_url, source in page_sources:
@@ -949,11 +990,12 @@ def get_episode_player_candidates(anime_title: str, episode: int) -> list[tuple[
             player_urls = rep.search_player_from_page(page_url, source)
         except Exception as exc:
             logger.debug(
-                "Could not extract player candidates from %s for %s ep %s: %s",
+                "Could not extract player candidates from %s for %s ep %s: %r",
                 source,
                 anime_title,
                 episode,
                 exc,
+                exc_info=True,
             )
             continue
 

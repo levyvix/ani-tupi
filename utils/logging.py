@@ -180,6 +180,66 @@ def configure_logging(debug: bool = False) -> None:
     _initialized = True
 
 
+class _LoggerAdapter:
+    """Small adapter over loguru for stdlib-style call sites.
+
+    Existing code passes printf-style arguments and ``exc_info=True``. Loguru
+    expects ``{}`` formatting and ``opt(exception=True)``; this adapter keeps
+    those call sites working and, importantly, preserves exception context.
+    """
+
+    _PRINTF_RE = re.compile(r"%[srdifeg]")
+
+    def __init__(self, logger):
+        self._logger = logger
+
+    def __getattr__(self, name):
+        return getattr(self._logger, name)
+
+    def bind(self, **kwargs):
+        return _LoggerAdapter(self._logger.bind(**kwargs))
+
+    def _prepare(self, message, args):
+        if not args or not isinstance(message, str):
+            return message, args
+        if self._PRINTF_RE.search(message):
+            try:
+                return message % args, ()
+            except (TypeError, ValueError):
+                return message, args
+        return message, args
+
+    def _log(self, level, message, args, kwargs):
+        exc_info = kwargs.pop("exc_info", None)
+        prepared_message, remaining_args = self._prepare(message, args)
+        logger = self._logger
+        if exc_info:
+            exception = exc_info if isinstance(exc_info, BaseException) else True
+            logger = logger.opt(exception=exception)
+        method = getattr(logger, level)
+        if remaining_args:
+            return method(prepared_message, *remaining_args, **kwargs)
+        return method(prepared_message, **kwargs)
+
+    def debug(self, message, *args, **kwargs):
+        return self._log("debug", message, args, kwargs)
+
+    def info(self, message, *args, **kwargs):
+        return self._log("info", message, args, kwargs)
+
+    def warning(self, message, *args, **kwargs):
+        return self._log("warning", message, args, kwargs)
+
+    def error(self, message, *args, **kwargs):
+        return self._log("error", message, args, kwargs)
+
+    def critical(self, message, *args, **kwargs):
+        return self._log("critical", message, args, kwargs)
+
+    def exception(self, message, *args, **kwargs):
+        return self._log("exception", message, args, kwargs)
+
+
 def get_logger(name: str):
     """Get a configured logger instance for a module.
 
@@ -189,11 +249,11 @@ def get_logger(name: str):
         name: Logger name (typically __name__)
 
     Returns:
-        Configured loguru logger instance
+        Configured logger instance
     """
     # Ensure logging is configured
     if not _initialized:
         configure_logging()
 
     # Bind the module name to the logger
-    return _base_logger.bind(name=name)
+    return _LoggerAdapter(_base_logger.bind(name=name))

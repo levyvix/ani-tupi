@@ -491,7 +491,12 @@ class AnimeDownloadService:
                     try:
                         discovered = get_episode_url_candidates(ep_num) or []
                     except Exception as exc:
-                        logger.debug(f"Candidate discovery failed for episode {ep_num}: {exc}")
+                        logger.warning(
+                            "Candidate discovery failed for episode %s: %r",
+                            ep_num,
+                            exc,
+                            exc_info=True,
+                        )
                         discovered = []
                     known = set(candidates.setdefault(ep_num, []))
                     for candidate in discovered:
@@ -538,18 +543,28 @@ class AnimeDownloadService:
                 # Increment attempt counter
                 task.increment_attempt()
 
-                # Download episode
+                # Download episode. Isolate unexpected worker failures so
+                # one bad episode cannot kill a worker thread or strand tasks.
                 ep_num = task.episode_number
                 url_info = episode_urls.get(ep_num)
-                success, is_valid = self._download_single_episode_with_url(
-                    anime_title,
-                    anime_dir,
-                    ep_num,
-                    url_info,
-                    headers=headers,
-                    referrer=referrer,
-                    request_timeout_seconds=request_timeout_seconds,
-                )
+                try:
+                    success, is_valid = self._download_single_episode_with_url(
+                        anime_title,
+                        anime_dir,
+                        ep_num,
+                        url_info,
+                        headers=headers,
+                        referrer=referrer,
+                        request_timeout_seconds=request_timeout_seconds,
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Unexpected worker error downloading '%s' episode %s: %r",
+                        anime_title,
+                        ep_num,
+                        exc,
+                    )
+                    success, is_valid = False, False
 
                 # Process result
                 with results_lock:
@@ -682,8 +697,14 @@ class AnimeDownloadService:
                 return False, False
 
             return False, False
-        except (IOError, OSError, FileNotFoundError, PermissionError) as e:
-            logger.debug(f"Episode {episode_num} download error: {e}")
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Episode %s download error for '%s': %r",
+                episode_num,
+                anime_title,
+                exc,
+                exc_info=True,
+            )
             return False, False
 
     def _download_file(
@@ -809,11 +830,17 @@ class AnimeDownloadService:
             shutil.rmtree(temp_path, ignore_errors=True)
 
             return True
-        except Exception as e:
+        except Exception as exc:
             parsed_url = urlsplit(url)
             safe_url = f"{parsed_url.scheme}://{parsed_url.netloc}/[redacted]"
-            safe_error = str(e).replace(url, safe_url)
-            logger.error("Failed to download %s: %s", safe_url, safe_error)
+            safe_error = str(exc).replace(url, safe_url)
+            logger.error(
+                "Failed to download %s: %s (%s)",
+                safe_url,
+                safe_error,
+                type(exc).__name__,
+                exc_info=True,
+            )
             return False
 
     def _validate_file(self, file_path: Path) -> bool:

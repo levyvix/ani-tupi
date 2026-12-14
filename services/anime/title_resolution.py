@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from typing import Protocol
 
+from pydantic import ValidationError
 from thefuzz import fuzz
 
 from models.config import settings
@@ -88,8 +89,13 @@ class AniListTitleResolver:
         except FutureTimeoutError:
             logger.warning("AniList title resolution timed out for '%s'", query)
             return None
-        except Exception as e:
-            logger.warning("AniList title resolution failed for '%s': %s", query, e)
+        except Exception as exc:
+            logger.warning(
+                "AniList title resolution failed for '%s': %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             return None
 
         if not results:
@@ -140,8 +146,13 @@ class TenraiTitleResolver:
     def resolve(self, query: str) -> AnimeTitleResolution | None:
         try:
             results = get_metadata_provider().search_anime(query, limit=5)
-        except Exception as e:
-            logger.warning("Metadata title resolution failed for '%s': %s", query, e)
+        except Exception as exc:
+            logger.warning(
+                "Metadata title resolution failed for '%s': %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             return None
 
         if not results:
@@ -214,9 +225,13 @@ class AnimeTitleResolver:
                 result = AnimeTitleResolution.model_validate(cached)
                 logger.debug("Using cached title resolution for '%s'", query)
                 return result
-            except Exception as exc:
-                logger.debug("Failed to validate cached title resolution for '%s': %s", query, exc)
-                pass
+            except (ValidationError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to validate cached title resolution for '%s': %r",
+                    query,
+                    exc,
+                    exc_info=True,
+                )
 
         for provider in self.providers:
             result = provider.resolve(normalized_query)

@@ -18,7 +18,11 @@ def run_startup_update_check() -> None:
         if result.update_available and result.message:
             logger.info(result.message)
     except Exception as exc:
-        logger.debug(f"Startup update check skipped due to unexpected error: {exc}")
+        logger.warning(
+            "Startup update check skipped due to unexpected error: %r",
+            exc,
+            exc_info=True,
+        )
 
 
 def show_version_info() -> None:

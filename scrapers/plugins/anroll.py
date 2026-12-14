@@ -197,8 +197,9 @@ class AnRoll:
                 return
 
             raise ValueError("Anroll: failed to store video source")
-        except Exception as e:
-            raise type(e)(f"Anroll: {e}") from e
+        except Exception as exc:
+            logger.debug("AnRoll player extraction failed for %s: %r", url, exc, exc_info=True)
+            raise type(exc)(f"Anroll: {exc}") from exc
 
     def _search_dooplay_player_src(self, url: str, container: list, event) -> None:
         """Resolve current AnRoll Dooplay player options without launching a browser."""
@@ -259,8 +260,13 @@ class AnRoll:
             except (httpx.HTTPError, ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
                 logger.debug(f"AnRoll Dooplay player option could not be resolved: {e}")
                 continue
-            except Exception as e:
-                logger.debug(f"AnRoll Blogger source could not be resolved: {e}")
+            except Exception as exc:
+                logger.warning(
+                    "AnRoll player option %s could not be resolved: %r",
+                    api_url,
+                    exc,
+                    exc_info=True,
+                )
                 continue
 
             store_player_source(container, event, video_url)

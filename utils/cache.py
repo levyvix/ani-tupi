@@ -215,8 +215,8 @@ class DiskCache(Cache):
         """Get value from disk cache."""
         try:
             return self._cache.get(key)
-        except Exception as e:
-            logger.debug("Cache get failed for key %r: %s", key, e)
+        except Exception as exc:
+            logger.warning("Cache get failed for key %r: %r", key, exc, exc_info=True)
             return None
 
     def set(self, key: str, value: Any, ttl: int | None = None) -> None:
@@ -226,15 +226,15 @@ class DiskCache(Cache):
 
         try:
             self._cache.set(key, value, expire=ttl)
-        except Exception as e:
-            logger.debug("Cache set failed for key %r: %s", key, e)
+        except Exception as exc:
+            logger.warning("Cache set failed for key %r: %r", key, exc, exc_info=True)
 
     def delete(self, key: str) -> bool:
         """Delete key from disk cache."""
         try:
             return self._cache.delete(key)
-        except Exception as e:
-            logger.debug("Cache delete failed for key %r: %s", key, e)
+        except Exception as exc:
+            logger.warning("Cache delete failed for key %r: %r", key, exc, exc_info=True)
             return False
 
     def keys(self) -> list[str]:
@@ -244,8 +244,8 @@ class DiskCache(Cache):
         """Clear all cached items."""
         try:
             self._cache.clear()
-        except Exception as e:
-            logger.debug("Cache clear failed: %s", e)
+        except Exception as exc:
+            logger.warning("Cache clear failed: %r", exc, exc_info=True)
 
     def get_stats(self) -> CacheStats:
         """Get cache statistics."""
@@ -254,7 +254,8 @@ class DiskCache(Cache):
                 size=len(self._cache),
                 total_items=len(self.keys()),
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Cache stats failed: %r", exc, exc_info=True)
             return CacheStats(size=0, total_items=0)
 
 
@@ -352,7 +353,8 @@ class _CacheItem:
             import json
 
             return len(json.dumps(self.value, default=str).encode("utf-8"))
-        except Exception:
+        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+            logger.debug("Cache size estimation fallback: %r", exc)
             import sys
 
             return sys.getsizeof(self.value)

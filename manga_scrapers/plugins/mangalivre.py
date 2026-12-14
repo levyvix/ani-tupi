@@ -29,7 +29,8 @@ class MangaLivre:
             self._driver = SeleniumWebDriver()
         try:
             return self._driver.fetch(url, **kwargs)
-        except Exception:
+        except Exception as exc:
+            logger.debug("MangaLivre fetch failed for %s; closing driver: %r", url, exc)
             self.close()
             raise
 
@@ -158,18 +159,36 @@ class MangaLivre:
                                 "year": None,  # Not available in search results
                             }
                         )
-                    except Exception:
+                    except Exception as exc:
                         # Skip malformed entries
+                        logger.warning(
+                            "MangaLivre skipping malformed search entry for %r: %r",
+                            query,
+                            exc,
+                            exc_info=True,
+                        )
                         continue
 
                 return results
 
-            except Exception as e:
+            except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:
-                    logger.info(f"⚠️  Erro ao buscar mangá (após {max_retries} tentativas): {e}")
+                    logger.warning(
+                        "⚠️  Erro ao buscar mangá %r (após %d tentativas): %r",
+                        query,
+                        max_retries,
+                        exc,
+                        exc_info=True,
+                    )
                     return []
-                logger.info(f"⚠️  Erro ao buscar mangá (tentativa {retry_count}): {e}")
+                logger.warning(
+                    "⚠️  Erro ao buscar mangá %r (tentativa %d): %r",
+                    query,
+                    retry_count,
+                    exc,
+                    exc_info=True,
+                )
 
         return []
 
@@ -265,7 +284,13 @@ class MangaLivre:
                             "url": chapter_url,
                         }
                     )
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "MangaLivre skipping malformed chapter entry for %r: %r",
+                        manga_id,
+                        exc,
+                        exc_info=True,
+                    )
                     continue
 
             # Sort chapters by number (descending - latest first)
@@ -273,8 +298,14 @@ class MangaLivre:
 
             return chapters
 
-        except Exception as e:
-            logger.info(f"⚠️  Erro ao buscar capítulos: {e}")
+        except Exception as exc:
+            logger.warning(
+                "⚠️  Erro ao buscar capítulos de %r (%s): %r",
+                manga_id,
+                manga_url,
+                exc,
+                exc_info=True,
+            )
             return []
 
     def get_chapter_pages(self, chapter_id: str, chapter_url: str) -> list[str]:
@@ -368,14 +399,24 @@ class MangaLivre:
 
                 return page_urls
 
-            except Exception as e:
+            except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:
-                    logger.info(
-                        f"⚠️  Erro ao buscar páginas do capítulo (após {max_retries} tentativas): {e}"
+                    logger.warning(
+                        "⚠️  Erro ao buscar páginas do capítulo %r (após %d tentativas): %r",
+                        chapter_url,
+                        max_retries,
+                        exc,
+                        exc_info=True,
                     )
                     return []
-                logger.info(f"⚠️  Erro ao buscar páginas do capítulo (tentativa {retry_count}): {e}")
+                logger.warning(
+                    "⚠️  Erro ao buscar páginas do capítulo %r (tentativa %d): %r",
+                    chapter_url,
+                    retry_count,
+                    exc,
+                    exc_info=True,
+                )
 
         return []
 

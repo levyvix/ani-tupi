@@ -45,8 +45,13 @@ class AnimeFire:
                 timeout=REQUEST_TIMEOUT,
             )
             data = AnimeFire._api_data(response)
-        except Exception as e:
-            logger.debug("AnimeFire seasons lookup failed for %s: %s", anime_id, e)
+        except Exception as exc:
+            logger.warning(
+                "AnimeFire seasons lookup failed for %s: %r",
+                anime_id,
+                exc,
+                exc_info=True,
+            )
             return [1]
 
         seasons = data.get("seasons", [])
@@ -97,8 +102,13 @@ class AnimeFire:
             return url
         try:
             return resolve_blogger_token(m.group(1))
-        except Exception as e:
-            logger.debug(f"AnimeFire blogger resolve failed: {e}")
+        except Exception as exc:
+            logger.warning(
+                "AnimeFire blogger resolve failed for %s: %r",
+                url,
+                exc,
+                exc_info=True,
+            )
             return url
 
     def _parse_search_page(self, tree: BeautifulSoup) -> list[AnimeMetadata]:
@@ -298,8 +308,14 @@ class AnimeFire:
                 opts.append(m.group(1) if m else href.split("/")[-1])
 
             return [ScrapedEpisodes(titles=opts, urls=episode_links, source=self.name)]
-        except Exception as e:
-            logger.debug(f"AnimeFire episode fetch failed for '{anime}': {e}")
+        except Exception as exc:
+            logger.warning(
+                "AnimeFire episode fetch failed for '%s' at %s: %r",
+                anime,
+                url,
+                exc,
+                exc_info=True,
+            )
             return []
 
     def search_player_src(self, url: str, container: list, event) -> None:
@@ -366,8 +382,14 @@ class AnimeFire:
                                 if best_video:
                                     if store_player_source(container, event, best_video):
                                         return
-                    except Exception as e:
-                        logger.debug(f"AnimeFire API fetch failed for '{url}': {e}")
+                    except Exception as exc:
+                        logger.warning(
+                            "AnimeFire API fetch failed for '%s' (%s): %r",
+                            url,
+                            api_url,
+                            exc,
+                            exc_info=True,
+                        )
 
                 # Fallback: try standard src attribute
                 src = self._resolve_if_blogger(video.get("src"))
@@ -392,8 +414,8 @@ class AnimeFire:
                         return
 
             raise Exception("No video source found in AnimeFire episode page")
-        except Exception as e:
-            raise Exception(f"Could not extract video from AnimeFire: {e}") from e
+        except Exception as exc:
+            raise Exception(f"Could not extract video from AnimeFire: {exc}") from exc
 
 
 def load(register) -> None:

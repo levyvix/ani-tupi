@@ -11,6 +11,8 @@ Seções:
 import json
 import re
 
+import httpx
+
 from models import EpisodeContext
 from models.config import get_data_path, settings
 from scrapers.plugins.utils import http_head_with_fallback
@@ -119,9 +121,13 @@ def validate_episode_url(url: str, timeout: float = 5.0) -> bool:
             f"[URL-PATTERN] → {response.status_code} {'✅ HIT' if response.is_success else '❌ MISS'}"
         )
         return response.is_success
-    except Exception as exc:
-        logger.info(f"[URL-PATTERN] → ERROR: {exc}")
-        logger.debug("validate_episode_url failed for %s: %s", url, exc)
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        logger.warning(
+            "validate_episode_url failed for %s: %r",
+            url,
+            exc,
+            exc_info=True,
+        )
         return False
 
 

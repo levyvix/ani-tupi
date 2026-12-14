@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import urlencode
 
 import httpx
+from pydantic import ValidationError
 
 from scrapers.plugins.utils import http_get_with_retry
 from models.config import settings
@@ -72,8 +73,13 @@ class TenraiMetadataProvider:
         except httpx.TimeoutException:
             logger.warning(f"Tenrai API timeout for '{query}'")
             return []
-        except Exception as e:
-            logger.warning(f"Tenrai API request failed for '{query}': {e}")
+        except Exception as exc:
+            logger.warning(
+                "Tenrai API request failed for '%s': %r",
+                query,
+                exc,
+                exc_info=True,
+            )
             return []
 
         raw_items = data.get("data")
@@ -84,7 +90,13 @@ class TenraiMetadataProvider:
         for item in raw_items:
             try:
                 results.append(AnimeMetadataEntry.model_validate(item))
-            except Exception:
+            except (ValidationError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Skipping invalid Tenrai metadata item for '%s': %r",
+                    query,
+                    exc,
+                    exc_info=True,
+                )
                 continue
         return results
 

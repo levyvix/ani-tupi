@@ -133,8 +133,13 @@ class AnimesOnlineCC:
                 token = m.group(1)
                 try:
                     video_url = resolve_blogger_token(token)
-                except Exception as e:
-                    logger.debug(f"AnimesOnlineCC blogger token resolve failed, trying next: {e}")
+                except Exception as exc:
+                    logger.warning(
+                        "AnimesOnlineCC blogger token resolve failed for %s, trying next: %r",
+                        src,
+                        exc,
+                        exc_info=True,
+                    )
                     continue
                 store_player_source(container, event, video_url)
 
