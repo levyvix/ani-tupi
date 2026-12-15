@@ -281,3 +281,56 @@ def test_search_repository_submit_failure_cancels_queued_sources(monkeypatch):
         assert blocker_finished.wait(timeout=1)
 
     assert not first_source_ran.wait(timeout=0.1)
+
+
+def test_default_search_max_workers_scales_with_cpu_with_bounds(monkeypatch):
+    from models import config as config_module
+
+    cases = {
+        None: 16,
+        1: 16,
+        4: 16,
+        8: 16,
+        12: 24,
+        32: 32,
+        128: 32,
+    }
+    for detected, expected in cases.items():
+        monkeypatch.setattr(config_module.os, "cpu_count", lambda value=detected: value)
+        performance = config_module.PerformanceSettings()
+        assert performance.search_max_workers == expected
+        assert config_module.default_search_max_workers() == expected
+
+
+def test_configured_max_workers_fallback_uses_default_policy(monkeypatch):
+    monkeypatch.setattr(
+        shared_executors,
+        "settings",
+        SimpleNamespace(performance=SimpleNamespace(search_max_workers=None)),
+    )
+    cases = {None: 16, 4: 16, 12: 24, 64: 32}
+    for detected, expected in cases.items():
+        monkeypatch.setattr(shared_executors, "cpu_count", lambda value=detected: value)
+        assert shared_executors._configured_max_workers() == expected
+
+
+def test_pool_sizing_for_discovery_and_dual(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 16)
+
+    scrapers = shared_executors.get_shared_executor(shared_executors.SCRAPER_POOL)
+    discovery = shared_executors.get_shared_executor(shared_executors.DISCOVERY_POOL)
+    dual = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+
+    assert scrapers._max_workers == 16
+    assert discovery._max_workers == 2
+    assert dual._max_workers == 16
+
+
+def test_dual_pool_keeps_two_workers_when_global_pool_is_tiny(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+
+    dual = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+    discovery = shared_executors.get_shared_executor(shared_executors.DISCOVERY_POOL)
+
+    assert dual._max_workers == 2
+    assert discovery._max_workers == 1

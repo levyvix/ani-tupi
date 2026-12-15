@@ -9,10 +9,11 @@ from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from os import cpu_count
 
-from models.config import settings
+from models.config import default_search_max_workers, settings
 
 __all__ = [
     "DISCOVERY_POOL",
+    "DUAL_POOL",
     "SCRAPER_POOL",
     "cancel_shared_futures",
     "get_shared_executor",
@@ -23,6 +24,7 @@ __all__ = [
 
 SCRAPER_POOL = "scrapers"
 DISCOVERY_POOL = "discovery"
+DUAL_POOL = "dual-search"
 
 _DISCOVERY_MAX_WORKERS = 2
 
@@ -35,20 +37,26 @@ def _configured_max_workers() -> int:
     configured = getattr(settings.performance, "search_max_workers", None)
     if isinstance(configured, int) and configured > 0:
         return configured
-    return max(2, min(cpu_count() or 4, 8))
+    return default_search_max_workers(cpu_count() or 4)
 
 
 def _pool_max_workers(pool: str) -> int:
     configured = _configured_max_workers()
     if pool == DISCOVERY_POOL:
         return min(configured, _DISCOVERY_MAX_WORKERS)
+    if pool == DUAL_POOL:
+        # Dual search always needs room for both concurrent queries even when the
+        # global search pool is configured very small.
+        return max(2, configured)
     return configured
 
 
 def _create_executor(pool: str) -> ThreadPoolExecutor:
+    # Preserve the historical ``dual-search`` thread name for observability.
+    prefix = DUAL_POOL if pool == DUAL_POOL else f"ani-tupi-{pool}"
     return ThreadPoolExecutor(
         max_workers=_pool_max_workers(pool),
-        thread_name_prefix=f"ani-tupi-{pool}",
+        thread_name_prefix=prefix,
     )
 
 

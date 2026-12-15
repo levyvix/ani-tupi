@@ -11,12 +11,14 @@ from __future__ import annotations
 import os
 from contextlib import nullcontext
 from threading import Event, Thread, current_thread
+from time import monotonic
 
 import pytest
 
 import services.anime.search_incremental as incremental_mod
 import services.anime.search_queries as search_mod
 from models.anime import AnimeMetadata, SearchResults
+from services import shared_executors
 from services.anime.search_result_models import ContextualSearchResults, DualSearchResults
 from services.anime.search_state import IncrementalSearchState
 from services.repository.search_repository import SearchRepository
@@ -68,6 +70,35 @@ def test_dual_search_never_uses_process_pool(monkeypatch):
     assert result.user_results.titles_with_sources == ["user!"]
 
 
+def test_dual_search_reuses_shared_worker_threads(monkeypatch):
+    """Repeated dual searches reuse the process-wide pool instead of creating one per call."""
+    worker_threads: list[str] = []
+    executor_creations = 0
+    real_create_executor = shared_executors._create_executor
+
+    def counting_create_executor(pool):
+        nonlocal executor_creations
+        executor_creations += 1
+        return real_create_executor(pool)
+
+    def fake_worker(query, reference_title):
+        worker_threads.append(current_thread().name)
+        return _contextual(query)
+
+    monkeypatch.setattr(shared_executors, "_create_executor", counting_create_executor)
+    monkeypatch.setattr(search_mod, "_contextual_search_worker", fake_worker)
+
+    search_mod.run_dual_contextual_search("user", "official")
+    first_executor = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+    search_mod.run_dual_contextual_search("user", "official")
+    second_executor = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+
+    assert executor_creations == 1
+    assert second_executor is first_executor
+    assert worker_threads
+    assert all(name.startswith("dual-search") for name in worker_threads)
+
+
 def test_dual_search_propagates_worker_error(monkeypatch):
     """If one worker raises, the error propagates and the call returns promptly."""
 
@@ -80,6 +111,82 @@ def test_dual_search_propagates_worker_error(monkeypatch):
 
     with pytest.raises(RuntimeError, match="boom"):
         search_mod.run_dual_contextual_search("user", "official")
+
+
+def test_dual_search_error_cancels_queued_sibling(monkeypatch):
+    """A queued sibling is cancelled without retiring a healthy shared pool."""
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 2)
+    blocker_started = Event()
+    release_blocker = Event()
+    blocker_finished = Event()
+
+    def blocker():
+        blocker_started.set()
+        try:
+            release_blocker.wait(timeout=2)
+        finally:
+            blocker_finished.set()
+
+    blocker_future = shared_executors.submit_shared(shared_executors.DUAL_POOL, blocker)
+    assert blocker_started.wait(timeout=1)
+    executor = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+    calls: list[str] = []
+
+    def flaky_worker(query, _reference_title):
+        calls.append(query)
+        if query == "user":
+            raise RuntimeError("boom")
+        return _contextual(query)
+
+    monkeypatch.setattr(search_mod, "_contextual_search_worker", flaky_worker)
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            search_mod.run_dual_contextual_search("user", "official")
+        assert calls == ["user"]
+        assert shared_executors.get_shared_executor(shared_executors.DUAL_POOL) is executor
+    finally:
+        release_blocker.set()
+        blocker_future.result(timeout=2)
+        assert blocker_finished.wait(timeout=1)
+
+
+def test_dual_search_error_retires_pool_with_running_sibling(monkeypatch):
+    """A running sibling is isolated on a retired pool so the next search is not blocked."""
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 2)
+    sibling_started = Event()
+    release_sibling = Event()
+    sibling_finished = Event()
+
+    def flaky_worker(query, reference_title):
+        if query == "user":
+            assert sibling_started.wait(timeout=2)
+            raise RuntimeError("boom")
+        sibling_started.set()
+        try:
+            release_sibling.wait(timeout=2)
+            return _contextual(query)
+        finally:
+            sibling_finished.set()
+
+    monkeypatch.setattr(search_mod, "_contextual_search_worker", flaky_worker)
+    old_executor = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            search_mod.run_dual_contextual_search("user", "official")
+        assert shared_executors.get_shared_executor(shared_executors.DUAL_POOL) is not old_executor
+
+        monkeypatch.setattr(
+            search_mod,
+            "_contextual_search_worker",
+            lambda query, _reference_title: _contextual(query),
+        )
+        began = monotonic()
+        result = search_mod.run_dual_contextual_search("fresh", "other")
+        assert monotonic() - began < 0.5
+        assert result.user_results.titles_with_sources == ["fresh!"]
+    finally:
+        release_sibling.set()
+        assert sibling_finished.wait(timeout=1)
 
 
 def test_dual_search_keeps_per_invocation_state_isolated(monkeypatch):

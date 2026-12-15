@@ -100,24 +100,31 @@ def run_dual_contextual_search(user_query: str, official_query: str) -> DualSear
     avoids spawning processes, reloading plugins, and re-searching to rebuild
     repository state in the main process.
     """
-    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_EXCEPTION, wait
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="dual-search") as executor:
-        user_future = executor.submit(_contextual_search_worker, user_query, user_query)
-        official_future = executor.submit(_contextual_search_worker, official_query, official_query)
-        futures = (user_future, official_future)
-        # Wait for both to settle (or for the first failure). This ensures a
-        # failure in one future never leaves the other's result unretrieved.
-        wait(futures, return_when=FIRST_EXCEPTION)
-        try:
-            user_results = user_future.result()
-            official_results = official_future.result()
-        except BaseException:
-            # Cancel anything still pending, then let the ``with`` block's
-            # shutdown(wait=True) reap the running worker, and re-raise.
-            for future in futures:
-                future.cancel()
-            raise
+    from services.shared_executors import DUAL_POOL, cancel_shared_futures, submit_shared
+
+    user_future = submit_shared(DUAL_POOL, _contextual_search_worker, user_query, user_query)
+    try:
+        official_future = submit_shared(
+            DUAL_POOL, _contextual_search_worker, official_query, official_query
+        )
+    except BaseException:
+        cancel_shared_futures(DUAL_POOL, (user_future,))
+        raise
+
+    futures = (user_future, official_future)
+    # Wait for both to settle (or for the first failure). This ensures a
+    # failure in one future never leaves the other's result unretrieved.
+    wait(futures, return_when=FIRST_EXCEPTION)
+    try:
+        user_results = user_future.result()
+        official_results = official_future.result()
+    except BaseException:
+        # Cancel anything still pending and retire the shared pool if a sibling
+        # worker is still running, so late work cannot block the next search.
+        cancel_shared_futures(DUAL_POOL, futures)
+        raise
 
     return DualSearchResults(
         user_query=user_query,

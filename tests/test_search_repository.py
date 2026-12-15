@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from random import Random
 from string import ascii_lowercase
-from threading import Event
+from threading import Event, Lock
 from unittest.mock import Mock, patch
 
 import pytest
@@ -516,6 +516,59 @@ class TestSearchRepository:
             ("https://example.test/beta", "interleaved", {})
         ]
         assert repo.get_anime_titles() == ["Beta Anime"]
+
+    def test_two_concurrent_searches_run_all_sources_with_default_sized_pool(self, monkeypatch):
+        """Two concurrent searches can fill the default shared pool without queueing."""
+        from models.config import default_search_max_workers
+        from services import shared_executors
+
+        workers = default_search_max_workers(4)
+        assert workers >= 16
+        monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", workers)
+
+        repo = SearchRepository()
+        total_sources = workers // 2
+        all_started = Event()
+        lock = Lock()
+        started_count = 0
+
+        class BarrierPlugin:
+            def __init__(self, name: str):
+                self.name = name
+
+            def search_anime(self, query: str) -> list[AnimeMetadata]:
+                nonlocal started_count
+                with lock:
+                    started_count += 1
+                    if started_count >= workers:
+                        all_started.set()
+                if not all_started.wait(timeout=1):
+                    raise AssertionError("source tasks did not run concurrently")
+                return [
+                    AnimeMetadata(
+                        title=f"{query} {self.name}",
+                        url=f"https://example.test/{query}/{self.name}",
+                        source=self.name,
+                    )
+                ]
+
+        for index in range(total_sources):
+            repo.register(BarrierPlugin(f"source-{index}"))
+
+        with (
+            patch.object(repo, "_try_cache", return_value=(None, 0)),
+            patch.object(repo, "_save_cache"),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            alpha = executor.submit(repo.search_anime, "alpha", False)
+            beta = executor.submit(repo.search_anime, "beta", False)
+            alpha_results = alpha.result(timeout=5)
+            beta_results = beta.result(timeout=5)
+
+        assert len(alpha_results.get_anime_titles()) == total_sources
+        assert len(beta_results.get_anime_titles()) == total_sources
+        assert alpha_results.metadata["timed_out_sources"] == []
+        assert beta_results.metadata["timed_out_sources"] == []
 
     def test_manual_clear_and_add_do_not_change_active_search_state(self):
         repo = SearchRepository()
