@@ -115,7 +115,6 @@ class AiringDownloadScheduler:
 
         try:
             result = self._run_locked(started_at)
-            self._notify_downloads(result)
             try:
                 self._write_state(result)
             except Exception as exc:
@@ -143,6 +142,8 @@ class AiringDownloadScheduler:
                         log_exc,
                         exc_info=True,
                     )
+            else:
+                self._notify_downloads(result)
             return result
         finally:
             lock.release()
@@ -585,7 +586,7 @@ class AiringDownloadScheduler:
                 os.unlink(raw_path)
 
     def _notify_downloads(self, result: CycleResult) -> None:
-        if not self.settings.notify_on_download or result.active:
+        if not self.settings.notify_on_download:
             return
         notices = []
         for item in result.animes:

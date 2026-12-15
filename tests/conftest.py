@@ -67,14 +67,7 @@ def block_desktop_notifications(monkeypatch):
     """Never send real desktop notifications during a test run."""
     from services.anime import airing_notifications
 
-    original_which = airing_notifications.shutil.which
-
-    def which_without_notify_send(name: str):
-        if name == "notify-send":
-            return None
-        return original_which(name)
-
-    monkeypatch.setattr(airing_notifications.shutil, "which", which_without_notify_send)
+    monkeypatch.setattr(airing_notifications, "_find_notify_send", lambda _name: None)
 
 
 @pytest.fixture(autouse=True)

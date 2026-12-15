@@ -49,6 +49,23 @@ def test_notification_summarizes_episodes_in_one_call():
     ]
 
 
+def test_default_notifier_resolves_notify_send_at_init_time(monkeypatch):
+    from services.anime import airing_notifications
+
+    monkeypatch.setattr(
+        airing_notifications,
+        "_find_notify_send",
+        lambda _name: "/usr/bin/notify-send",
+    )
+    runner = RecordingRunner()
+    notifier = AiringDownloadNotifier(runner=runner)
+
+    sent = notifier.notify([DownloadNotice("Anime A", (1,), 1)])
+
+    assert sent is True
+    assert runner.commands[0][0] == "/usr/bin/notify-send"
+
+
 def test_notification_skips_without_notify_send():
     runner = RecordingRunner()
     notifier = AiringDownloadNotifier(runner=runner, which=lambda _name: None)
