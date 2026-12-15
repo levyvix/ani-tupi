@@ -184,6 +184,7 @@ jobs:
           - resolva SOMENTE os conflitos de merge, preservando o comportamento das duas mudanças (PR e master)
           - não refatore, não adicione funcionalidades fora do conflito e não remova testes/cobertura
           - remova todos os marcadores de conflito (<<<<<<<, =======, >>>>>>>)
+          - após resolver cada arquivo (inclusive conflitos binários ou de remoção), execute \`git add <arquivo>\` (ou \`git rm <arquivo>\`); não deixe arquivos unmerged no índice
           - rode \`uv run --locked ruff check .\` e os testes relevantes; ajuste só o necessário
           - não rode git commit, git push nem gh pr create; o workflow cuida disso
           - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
@@ -228,14 +229,14 @@ jobs:
               exit 1
             fi
           done < /tmp/touched.txt
-          if [ -s /tmp/touched.txt ]; then
-            git add -A
-          fi
           UNMERGED=$(git ls-files -u)
           if [ -n "$UNMERGED" ]; then
             echo "::error::Ainda há arquivos em conflito"
             echo "$UNMERGED"
             exit 1
+          fi
+          if [ -s /tmp/touched.txt ]; then
+            git add -A
           fi
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git add -A
