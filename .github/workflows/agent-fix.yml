@@ -99,15 +99,18 @@ jobs:
           opencode run --auto --archived -m "$MODEL" "$PROMPT"
 
       - name: Guard de paths
+        id: guard
         if: steps.rounds.outputs.stop != 'true'
         run: |
           set -euo pipefail
           git add -A
           git diff --cached --name-only > /tmp/changed.txt
           if [ ! -s /tmp/changed.txt ]; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
             echo "nada mudou"
             exit 0
           fi
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
           echo "Arquivos alterados:"; cat /tmp/changed.txt
           FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
           if [ -n "$FORBIDDEN" ]; then
@@ -115,7 +118,7 @@ jobs:
           fi
 
       - name: Commit e push
-        if: steps.rounds.outputs.stop != 'true'
+        if: steps.rounds.outputs.stop != 'true' && steps.guard.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -129,3 +132,17 @@ jobs:
           git commit -m "fix: corrige ressalvas do review (#$PR)"
           git push origin "HEAD:${{ github.event.pull_request.head.ref }}"
           gh pr edit "$PR" --remove-label bot:changes || true
+
+      - name: Pedir nova revisão
+        if: steps.rounds.outputs.stop != 'true' && steps.guard.outputs.has_changes != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          # Sem commit não há evento synchronize; re-dispara o review para
+          # validar correções feitas apenas no corpo/descrição do PR.
+          # Toggle explícito: remove antes de adicionar para garantir o evento
+          # `labeled` mesmo que a label já tenha ficado pendurada de um ciclo anterior.
+          gh pr edit "$PR" --remove-label bot:review || true
+          gh pr edit "$PR" --remove-label bot:changes || true
+          gh pr edit "$PR" --add-label bot:review

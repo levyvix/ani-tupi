@@ -109,6 +109,7 @@ def http_request_with_retry(
     backoff_base: float = 0.5,
     expected_status_codes: set[int] | None = None,
     client: httpx.Client | None = None,
+    use_shared_client: bool = True,
 ) -> httpx.Response:
     """Perform an HTTP request with retry/backoff for transient failures.
 
@@ -116,6 +117,11 @@ def http_request_with_retry(
     and transport/connection errors. For a 429 response the ``Retry-After``
     header is honored when present; otherwise exponential backoff is used.
     Other 4xx errors (except 429) raise immediately without retrying.
+
+    When no ``client`` is supplied, the process-wide pooled client from
+    :func:`get_shared_http_client` is used by default so sequential requests
+    reuse connections. Pass ``use_shared_client=False`` for an isolated,
+    non-pooled ``httpx.request``.
 
     Args:
         method: HTTP method (GET, POST, HEAD, PUT, DELETE, PATCH).
@@ -131,7 +137,9 @@ def http_request_with_retry(
         expected_status_codes: Additional response status codes to return without
             calling ``raise_for_status``. Useful when the caller needs to inspect a
             redirect response directly.
-        client: Optional ``httpx.Client`` to use.
+        client: Optional ``httpx.Client`` to use (takes precedence over the pool).
+        use_shared_client: Use the shared pooled client when ``client`` is None.
+            Set to ``False`` to force an isolated ``httpx.request`` call.
 
     Returns:
         The successful ``httpx.Response`` (status verified via raise_for_status).
@@ -139,8 +147,11 @@ def http_request_with_retry(
 
     def _do_request() -> httpx.Response:
         request_timeout = bounded_timeout(timeout)
-        if client is not None:
-            return client.request(
+        active_client = client
+        if active_client is None and use_shared_client:
+            active_client = get_shared_http_client()
+        if active_client is not None:
+            return active_client.request(
                 method,
                 url,
                 headers=headers,
@@ -219,6 +230,7 @@ def http_get_with_retry(
     max_retries: int = 3,
     backoff_base: float = 0.5,
     client: httpx.Client | None = None,
+    use_shared_client: bool = True,
 ) -> httpx.Response:
     """Perform an HTTP GET with retry/backoff for transient failures.
 
@@ -233,6 +245,7 @@ def http_get_with_retry(
         max_retries: Maximum number of retry attempts after the first request.
         backoff_base: Base seconds for exponential backoff.
         client: Optional ``httpx.Client`` to use (mainly for testability).
+        use_shared_client: Use the shared pooled client when ``client`` is None.
 
     Returns:
         The successful ``httpx.Response`` (status verified via raise_for_status).
@@ -246,6 +259,7 @@ def http_get_with_retry(
         max_retries=max_retries,
         backoff_base=backoff_base,
         client=client,
+        use_shared_client=use_shared_client,
     )
 
 
@@ -429,6 +443,7 @@ def http_head_with_fallback(
     max_retries: int = 3,
     backoff_base: float = 0.5,
     client: httpx.Client | None = None,
+    use_shared_client: bool = True,
 ) -> httpx.Response:
     """Perform an HTTP HEAD with fallback to GET for CDN rejections.
 
@@ -445,6 +460,7 @@ def http_head_with_fallback(
         max_retries: Maximum number of retry attempts.
         backoff_base: Base seconds for exponential backoff.
         client: Optional ``httpx.Client`` to use.
+        use_shared_client: Use the shared pooled client when ``client`` is None.
 
     Returns:
         The ``httpx.Response`` from HEAD or fallback GET (status verified).
@@ -459,6 +475,7 @@ def http_head_with_fallback(
             max_retries=max_retries,
             backoff_base=backoff_base,
             client=client,
+            use_shared_client=use_shared_client,
         )
     except CloudflareChallengeError:
         raise
@@ -475,6 +492,7 @@ def http_head_with_fallback(
                 max_retries=max_retries,
                 backoff_base=backoff_base,
                 client=client,
+                use_shared_client=use_shared_client,
             )
         raise
 

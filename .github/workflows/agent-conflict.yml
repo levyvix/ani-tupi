@@ -1,0 +1,249 @@
+name: agent-conflict
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Número do PR para verificar/resolver conflitos"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  MODEL: opencode-go/deepseek-v4.1-flash
+
+jobs:
+  discover:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'bot/issue-'))
+    runs-on: ubuntu-latest
+    outputs:
+      prs: ${{ steps.find.outputs.prs }}
+    steps:
+      - name: Gerar token do App implementer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
+
+      - name: Encontrar PRs do bot para verificar conflitos
+        id: find
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INPUT_PR: ${{ inputs.pr }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          if [ -n "$INPUT_PR" ]; then
+            PRS=$(jq -cn --argjson n "$INPUT_PR" '[$n]')
+          elif [ -n "$EVENT_PR" ]; then
+            CROSS=$(gh pr view "$EVENT_PR" --repo "$REPO" --json isCrossRepository --jq .isCrossRepository)
+            HEAD=$(gh pr view "$EVENT_PR" --repo "$REPO" --json headRefName --jq .headRefName)
+            case "$HEAD" in
+              bot/issue-*)
+                if [ "$CROSS" = "false" ]; then
+                  PRS=$(gh pr view "$EVENT_PR" --repo "$REPO" --json number --jq '[.number]')
+                else
+                  PRS='[]'
+                fi
+                ;;
+              *)
+                PRS='[]'
+                ;;
+            esac
+          else
+            PRS=$(gh pr list --repo "$REPO" --state open --limit 100 \
+              --json number,headRefName,isCrossRepository \
+              | jq -c '[.[] | select(.isCrossRepository == false) | select(.headRefName | startswith("bot/issue-")) | .number]')
+          fi
+          echo "prs=$PRS" >> "$GITHUB_OUTPUT"
+          echo "PRs candidatos: $PRS"
+
+  resolve:
+    needs: discover
+    if: needs.discover.outputs.prs != '[]' && needs.discover.outputs.prs != ''
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pr: ${{ fromJSON(needs.discover.outputs.prs) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: agent-conflict-pr-${{ matrix.pr }}
+      cancel-in-progress: false
+    steps:
+      - name: Gerar token do App implementer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
+
+      - name: Verificar se o PR do bot está em conflito
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          STATE=$(gh pr view "$PR" --repo "$REPO" --json state --jq .state)
+          CROSS=$(gh pr view "$PR" --repo "$REPO" --json isCrossRepository --jq .isCrossRepository)
+          HEAD=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName)
+          case "$HEAD" in
+            bot/issue-*) ;;
+            *) echo "skip=true" >> "$GITHUB_OUTPUT"; echo "branch não é do bot"; exit 0 ;;
+          esac
+          if [ "$STATE" != "OPEN" ] || [ "$CROSS" != "false" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "PR ignorado: state=$STATE cross=$CROSS"
+            exit 0
+          fi
+          MERGEABLE=""
+          for _ in $(seq 1 10); do
+            MERGEABLE=$(gh pr view "$PR" --repo "$REPO" --json mergeable --jq .mergeable)
+            [ "$MERGEABLE" != "UNKNOWN" ] && break
+            sleep 5
+          done
+          echo "mergeable=$MERGEABLE head=$HEAD"
+          if [ "$MERGEABLE" != "CONFLICTING" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout do branch do PR
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.check.outputs.head }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Configurar Python
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv e opencode
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          pip install uv
+          npm install -g @opencode/cli@2.5.1
+
+      - name: Mesclar master e resolver conflitos
+        id: merge
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PR: ${{ matrix.pr }}
+        run: |
+          set -euo pipefail
+          git config user.name "levy-implementer-bot[bot]"
+          git config user.email "6186042+levy-implementer-bot[bot]@users.noreply.github.com"
+          git fetch origin master
+          if git merge-base --is-ancestor origin/master HEAD; then
+            echo "Branch já contém master; nada a resolver."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --no-edit origin/master; then
+            echo "Merge com master sem conflitos."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only --diff-filter=U > /tmp/conflicts.txt
+          if [ ! -s /tmp/conflicts.txt ]; then
+            echo "::error::Merge falhou sem arquivos em conflito listados"
+            exit 1
+          fi
+          echo "Arquivos em conflito:"; cat /tmp/conflicts.txt
+          PROMPT=$(cat <<EOF
+          Você é o implementador automático do repositório ani-tupi, resolvendo conflitos de merge.
+
+          Leia e siga o AGENTS.md do repositório. O branch do PR está sendo mesclado com origin/master.
+
+          Arquivos em conflito:
+          $(cat /tmp/conflicts.txt)
+
+          Regras obrigatórias:
+          - resolva SOMENTE os conflitos de merge, preservando o comportamento das duas mudanças (PR e master)
+          - não refatore, não adicione funcionalidades fora do conflito e não remova testes/cobertura
+          - remova todos os marcadores de conflito (<<<<<<<, =======, >>>>>>>)
+          - após resolver cada arquivo (inclusive conflitos binários ou de remoção), execute \`git add <arquivo>\` (ou \`git rm <arquivo>\`); não deixe arquivos unmerged no índice
+          - rode \`uv run --locked ruff check .\` e os testes relevantes; ajuste só o necessário
+          - não rode git commit, git push nem gh pr create; o workflow cuida disso
+          - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
+
+          PR #$PR:
+          $(gh pr view "$PR" --repo "${{ github.repository }}" --json title,body --jq '"Título: \(.title)\n\n\((.body // "")[0:6000])"')
+          EOF
+          )
+          opencode run --auto --archived -m "$MODEL" "$PROMPT"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verificar resolução, commitar e push
+        if: steps.check.outputs.skip != 'true' && steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ matrix.pr }}
+          HEAD_REF: ${{ steps.check.outputs.head }}
+        run: |
+          set -euo pipefail
+          : > /tmp/touched.txt
+          if [ -f /tmp/conflicts.txt ]; then
+            cat /tmp/conflicts.txt >> /tmp/touched.txt
+          fi
+          git diff --name-only >> /tmp/touched.txt
+          git ls-files --others --exclude-standard >> /tmp/touched.txt
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git diff --cached --name-only MERGE_HEAD >> /tmp/touched.txt
+          else
+            git diff --cached --name-only >> /tmp/touched.txt
+          fi
+          sort -u /tmp/touched.txt -o /tmp/touched.txt
+          echo "Arquivos tocados na resolução:"; cat /tmp/touched.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/touched.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Arquivos proibidos tocados: $FORBIDDEN"
+            exit 1
+          fi
+          while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            if grep -InE '^(<<<<<<< |>>>>>>> |=======$)' "$file"; then
+              echo "::error::Marcadores de conflito remanescentes em $file"
+              exit 1
+            fi
+          done < /tmp/touched.txt
+          UNMERGED=$(git ls-files -u)
+          if [ -n "$UNMERGED" ]; then
+            echo "::error::Ainda há arquivos em conflito"
+            echo "$UNMERGED"
+            exit 1
+          fi
+          git add -A
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git commit --no-edit
+          fi
+          if ! git merge-base --is-ancestor origin/master HEAD; then
+            echo "::error::Merge com origin/master não foi concluído (origin/master não é ancestral de HEAD)"
+            exit 1
+          fi
+          git push origin "HEAD:$HEAD_REF"
+          gh pr edit "$PR" --repo "${{ github.repository }}" --remove-label bot:blocked || true
+          gh pr comment "$PR" --repo "${{ github.repository }}" \
+            --body "🤖 Branch sincronizada com \`master\` automaticamente; aguardando CI e revisão."

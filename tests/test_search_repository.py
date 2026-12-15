@@ -1,6 +1,8 @@
 """Tests for SearchRepository."""
 
 from concurrent.futures import ThreadPoolExecutor
+from random import Random
+from string import ascii_lowercase
 from threading import Event
 from unittest.mock import Mock, patch
 
@@ -162,6 +164,73 @@ class TestSearchRepository:
         assert len(repo.anime_to_urls) == 1
         title = list(repo.anime_to_urls.keys())[0]
         assert len(repo.anime_to_urls[title]) == 2
+
+    def test_fuzzy_index_reduces_comparisons_for_distinct_titles(self, monkeypatch):
+        """Candidate index keeps fuzzy comparisons far below quadratic."""
+        import utils.title_normalization as title_normalization
+        from services.repository import search_repository
+
+        original_ratio = title_normalization.fuzz.ratio
+        original_merge = search_repository.signatures_merge
+        ratio_calls = 0
+        merge_calls = 0
+
+        def counting_ratio(left, right):
+            nonlocal ratio_calls
+            ratio_calls += 1
+            return original_ratio(left, right)
+
+        def counting_merge(left, right):
+            nonlocal merge_calls
+            merge_calls += 1
+            return original_merge(left, right)
+
+        monkeypatch.setattr(title_normalization.fuzz, "ratio", counting_ratio)
+        monkeypatch.setattr(search_repository, "signatures_merge", counting_merge)
+
+        rng = Random(237)
+        titles = ["".join(rng.choices(ascii_lowercase, k=rng.randint(8, 24))) for _ in range(200)]
+        repo = SearchRepository()
+        for index, title in enumerate(titles):
+            repo.add_anime(title, f"http://url{index}.com", f"source{index}", {})
+
+        assert len(repo.anime_to_urls) == len(titles)
+        quadratic = len(titles) * (len(titles) - 1) // 2
+        assert merge_calls <= len(titles) // 2
+        assert ratio_calls <= len(titles) // 10
+        assert merge_calls < quadratic
+
+    def test_fuzzy_index_only_probes_same_prerequisite_bucket(self, monkeypatch):
+        """Season, language and digit tokens isolate fuzzy candidate buckets."""
+        from services.repository import search_repository
+
+        original_merge = search_repository.signatures_merge
+        merge_calls = 0
+
+        def counting_merge(left, right):
+            nonlocal merge_calls
+            merge_calls += 1
+            return original_merge(left, right)
+
+        monkeypatch.setattr(search_repository, "signatures_merge", counting_merge)
+
+        repo = SearchRepository()
+        repo.add_anime("Otome Kaijuu Caramelise 100 Dublado", "http://url1.com", "s1", {})
+        repo.add_anime("Otome Kaijuu Carameliser 200 Dublado", "http://url2.com", "s2", {})
+        repo.add_anime("Otome Kaijuu Carameliser 100 Dublado 2", "http://url3.com", "s3", {})
+        repo.add_anime("Otome Kaijuu Carameliser 100 Legendado", "http://url4.com", "s4", {})
+
+        assert len(repo.anime_to_urls) == 4
+        assert merge_calls == 0
+
+    def test_fuzzy_merge_keeps_first_inserted_title(self):
+        """Index ordering must preserve first-match behavior from a linear scan."""
+        repo = SearchRepository()
+        repo.add_anime("Otome Kaijuu Caramelise", "http://url1.com", "otakulogia", {})
+        repo.add_anime("Otome Kaijuu Carameliser", "http://url2.com", "animefire", {})
+
+        assert list(repo.anime_to_urls) == ["Otome Kaijuu Caramelise"]
+        assert len(repo.anime_to_urls["Otome Kaijuu Caramelise"]) == 2
 
     def test_add_anime_multi_source_aggregation_unchanged(self):
         """Deduped title should still aggregate all source entries."""

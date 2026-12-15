@@ -26,6 +26,8 @@ __all__ = [
     "prompt",
     "show_info",
     "show_warning",
+    "stop_loading",
+    "update_loading",
 ]
 
 
@@ -48,8 +50,22 @@ def loading(msg="Carregando..."):
     """Proxy to ``ui.components.loading`` (cosmetic spinner)."""
     import ui.components
 
-    with ui.components.loading(msg):
-        yield
+    with ui.components.loading(msg) as indicator:
+        yield indicator
+
+
+def update_loading(msg):
+    """Proxy to ``ui.components.update_loading``."""
+    import ui.components
+
+    ui.components.update_loading(msg)
+
+
+def stop_loading():
+    """Proxy to ``ui.components.stop_loading``."""
+    import ui.components
+
+    ui.components.stop_loading()
 
 
 def pause(message="Pressione Enter para continuar..."):

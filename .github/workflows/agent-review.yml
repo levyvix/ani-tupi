@@ -171,3 +171,4 @@ jobs:
             *)
               echo "::error::verdict inválido: $VERDICT"; exit 1 ;;
           esac
+          gh pr edit "$PR_NUM" --repo "$REPO" --remove-label bot:review || true

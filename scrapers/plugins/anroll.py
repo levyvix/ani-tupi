@@ -2,6 +2,7 @@ import base64
 import importlib
 import json
 import re
+import threading
 import urllib.parse
 from urllib.parse import urljoin, urlparse
 
@@ -57,6 +58,54 @@ _EPISODE_NUMBER_RE = re.compile(r"(?:epis[oó]dio|ep\.?)[\s-]*(\d+)", re.IGNOREC
 class AnRoll:
     name = "anroll"
     base_url = BASE_URL
+
+    def __init__(self) -> None:
+        self._driver: SeleniumWebDriver | None = None
+        self._driver_lock = threading.Lock()
+
+    def _ensure_driver(self) -> "SeleniumWebDriver":
+        """Return the cached browser, recreating it when missing or crashed."""
+        if self._driver is not None:
+            try:
+                self._driver.driver.window_handles
+            except Exception as exc:
+                logger.debug("AnRoll browser session is dead; recreating it: %r", exc)
+                self._discard_driver()
+        if self._driver is None:
+            self._driver = _resolve_lazy("SeleniumWebDriver")(user_agent=HEADERS["User-Agent"])
+        return self._driver
+
+    def _discard_driver(self) -> None:
+        """Quit and forget the cached browser so the next call starts a new one."""
+        driver, self._driver = self._driver, None
+        if driver is not None:
+            driver.close()
+
+    def close(self) -> None:
+        """Close the cached AnRoll browser session."""
+        with self._driver_lock:
+            self._discard_driver()
+
+    def _resolve_anidrive_source(self, url: str, event) -> str | None:
+        """Load the anidrive player in the cached browser and resolve its media URL."""
+        with self._driver_lock:
+            driver = self._ensure_driver()
+            try:
+                driver.driver.get(url)
+                video_url, _ = _resolve_lazy("wait_for_media_url")(
+                    driver,
+                    r"(googlevideo\.com|\.m3u8)",
+                    timeout=bounded_timeout(10),
+                    event=event,
+                )
+            except Exception:
+                # A failed browser session (crash/timeout) is discarded so the
+                # next extraction starts with a fresh driver.
+                self._discard_driver()
+                raise
+            if not video_url:
+                self._discard_driver()
+            return video_url
 
     def search_anime(self, query: str) -> list[AnimeMetadata]:
         results = []
@@ -202,14 +251,7 @@ class AnRoll:
         # The real URL is also bound to the requesting User-Agent, so Selenium must
         # use the SAME UA the video player (mpv) will replay it with.
         try:
-            with _resolve_lazy("SeleniumWebDriver")(user_agent=HEADERS["User-Agent"]) as driver:
-                driver.driver.get(url)
-                video_url, _ = _resolve_lazy("wait_for_media_url")(
-                    driver,
-                    r"(googlevideo\.com|\.m3u8)",
-                    timeout=bounded_timeout(10),
-                    event=event,
-                )
+            video_url = self._resolve_anidrive_source(url, event)
 
             if not video_url:
                 raise ValueError("Anroll: real video source not resolved (bot detected)")

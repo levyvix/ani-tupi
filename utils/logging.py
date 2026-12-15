@@ -114,6 +114,16 @@ def _json_formatter(record):
     return "{extra[serialized]}\n"
 
 
+def _user_console_format(record) -> str:
+    """Console format that omits exception tracebacks.
+
+    Loguru automatically appends ``{exception}`` to string formats. Returning the
+    template from a callable lets the user-facing console keep only the log
+    message while file handlers still receive the full exception context.
+    """
+    return "<level>{level: <8}</level> {message}\n"
+
+
 def configure_logging(debug: bool = False) -> None:
     """Configure loguru for the entire application.
 
@@ -143,10 +153,10 @@ def configure_logging(debug: bool = False) -> None:
             filter=SensitiveDataFilter(),
         )
     else:
-        # User-friendly: show INFO+ with simple format
+        # User-friendly: show INFO+ with simple format, no tracebacks
         _base_logger.add(
             sys.stderr,
-            format="<level>{level: <8}</level> {message}",
+            format=_user_console_format,
             level="INFO",
             filter=SensitiveDataFilter(),
         )

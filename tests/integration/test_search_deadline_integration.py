@@ -65,7 +65,10 @@ def test_search_repository_uses_deadline_aware_http_and_selenium(monkeypatch):
         request=httpx.Request("GET", "https://http.example/search"),
         text="<h1>HTTP show</h1>",
     )
-    monkeypatch.setattr("scrapers.plugins.utils.httpx.request", lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(
+        "scrapers.plugins.utils.get_shared_http_client",
+        lambda: SimpleNamespace(request=lambda *_args, **_kwargs: response),
+    )
     monkeypatch.setattr(search_deadline, "sleep", lambda _delay: None)
     monkeypatch.setattr(search_deadline, "monotonic", lambda: 10.0)
 
