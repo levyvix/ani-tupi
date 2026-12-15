@@ -72,9 +72,13 @@ exclude = ["/.agents", "/.claude", "/.cursor", "/.github/copilot-instructions.md
 line-length = 100
 target-version = "py312"
 # Vendored agent skills are reference material, not application code.
-extend-exclude = [".agents", ".claude", ".cursor"]
+# Markdown docs are hand-formatted; newer Ruff versions format code blocks in them.
+extend-exclude = [".agents", ".claude", ".cursor", "*.md"]
 
 [tool.ruff.lint]
+# Pin the baseline rule set explicitly: newer Ruff releases changed the default
+# to enable many more rules, which would flag existing code in dependency bumps.
+select = ["E4", "E7", "E9", "F"]
 # Ignore less critical rules for this codebase
 ignore = [
     "D107",      # Missing docstring in __init__
