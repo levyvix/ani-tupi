@@ -6,6 +6,7 @@ for improved search results across different anime sources.
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Literal
 
 from thefuzz import fuzz
@@ -184,6 +185,7 @@ _PART_PATTERNS = (
 )
 
 
+@lru_cache(maxsize=4096)
 def normalize_title_for_dedup(title: str) -> str:
     """Normalize title for deduplication across multiple sources.
 
@@ -406,6 +408,7 @@ def _strip_mid_title_series_numeral(title: str) -> tuple[str, int | None]:
     return title[: match.start()] + title[match.end() :], value
 
 
+@lru_cache(maxsize=4096)
 def dedup_signature(title: str) -> tuple[str, int | None, frozenset[str]]:
     """Reduce a title to a merge signature: (base_key, season_num, lang_markers).
 
@@ -496,6 +499,7 @@ def _ceil_div(numerator: int, denominator: int) -> int:
     return -(-numerator // denominator)
 
 
+@lru_cache(maxsize=4096)
 def dedup_signature_fuzzy_key(
     signature: tuple[str, int | None, frozenset[str]],
 ) -> tuple[int | None, frozenset[str], tuple[str, ...]]:
@@ -556,6 +560,7 @@ def _gram_multiset_overlap(first: str, second: str, gram_size: int) -> int:
     return overlap
 
 
+@lru_cache(maxsize=4096)
 def signature_prefix_tokens(
     signature: tuple[str, int | None, frozenset[str]],
 ) -> tuple[tuple[str, int], ...]:
@@ -621,7 +626,7 @@ def signatures_merge(
     return fuzz.ratio(base_a, base_b) >= _FUZZY_MERGE_THRESHOLD
 
 
-def normalize_anime_title(title: str, is_english: bool = False):
+def normalize_anime_title(title: str, is_english: bool = False) -> list[str]:
     """Generate sensible title variations for searching.
 
     For AniList titles with format "Romaji / English", extracts just the english part.
@@ -634,6 +639,12 @@ def normalize_anime_title(title: str, is_english: bool = False):
 
     Returns variations in lowercase, from most specific to most generic.
     """
+    return list(_normalize_anime_title_variations(title, is_english))
+
+
+@lru_cache(maxsize=4096)
+def _normalize_anime_title_variations(title: str, is_english: bool = False) -> tuple[str, ...]:
+    """Cached tuple implementation behind :func:`normalize_anime_title`."""
     # 1. Handle AniList bilingual format "Romaji / English"
     # Take only the english part (after the " / ")
     if " / " in title:
@@ -688,7 +699,7 @@ def normalize_anime_title(title: str, is_english: bool = False):
     )
 
     if not cleaned:
-        return [title.strip().lower()]  # fallback
+        return (title.strip().lower(),)  # fallback
 
     # 5. Get words
     words = cleaned.split()
@@ -726,9 +737,10 @@ def normalize_anime_title(title: str, is_english: bool = False):
             seen.add(v)
             result.append(v)
 
-    return result
+    return tuple(result)
 
 
+@lru_cache(maxsize=4096)
 def normalize_search_cache_key(query: str, language: str = "pt-br") -> str:
     """Normalize query into a consistent cache key.
 

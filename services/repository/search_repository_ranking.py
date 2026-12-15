@@ -1,6 +1,7 @@
 """Relevance ranking helpers for anime search repository results."""
 
 import re
+from functools import lru_cache
 
 from models.anime import AnimeSearchResult
 from utils.title_normalization import get_compact_normalized_title_key
@@ -9,12 +10,42 @@ from utils.title_utils import normalize_title_for_filter
 __all__ = ["SearchRankingMixin"]
 
 
+@lru_cache(maxsize=4096)
+def _normalize_title_for_filter_cached(text: str) -> str:
+    return normalize_title_for_filter(text)
+
+
+@lru_cache(maxsize=4096)
+def _strip_dublado_cached(text: str) -> str:
+    return text.replace(" dublado ", " ").replace(" dublado", "").replace("dublado ", "")
+
+
+@lru_cache(maxsize=4096)
+def _title_features_cached(title: str) -> tuple[str, str, tuple[str, ...]]:
+    norm = _normalize_title_for_filter_cached(title)
+    stripped = _strip_dublado_cached(norm)
+    compact = get_compact_normalized_title_key(stripped)
+    return norm, compact, tuple(stripped.split())
+
+
+@lru_cache(maxsize=4096)
+def _fuzz_score_cached(norm_a: str, compact_a: str, norm_b: str, compact_b: str) -> int:
+    from thefuzz import fuzz
+
+    return max(
+        fuzz.ratio(norm_a, norm_b),
+        fuzz.partial_ratio(norm_a, norm_b),
+        fuzz.token_sort_ratio(norm_a, norm_b),
+        fuzz.ratio(compact_a, compact_b),
+    )
+
+
 class SearchRankingMixin:
     """Pure title similarity and ranking helpers."""
 
     @staticmethod
     def _strip_dublado(text: str) -> str:
-        return text.replace(" dublado ", " ").replace(" dublado", "").replace("dublado ", "")
+        return _strip_dublado_cached(text)
 
     @staticmethod
     def _normalize_for_similarity(text: str) -> str:
@@ -24,7 +55,7 @@ class SearchRankingMixin:
     @staticmethod
     def _normalize_words_for_similarity(text: str) -> list[str]:
         text = SearchRankingMixin._normalize_for_filter(text)
-        return SearchRankingMixin._strip_dublado(text).split()
+        return list(_strip_dublado_cached(text).split())
 
     @staticmethod
     def _contains_word_sequence(haystack: list[str], needle: list[str]) -> bool:
@@ -43,21 +74,12 @@ class SearchRankingMixin:
 
     @staticmethod
     def _title_features(title: str) -> tuple[str, str, list[str]]:
-        norm = SearchRankingMixin._normalize_for_filter(title)
-        compact = SearchRankingMixin._normalize_for_similarity(title)
-        words = SearchRankingMixin._normalize_words_for_similarity(title)
-        return norm, compact, words
+        norm, compact, words = _title_features_cached(title)
+        return norm, compact, list(words)
 
     @staticmethod
     def _fuzz_score(norm_a: str, compact_a: str, norm_b: str, compact_b: str) -> int:
-        from thefuzz import fuzz
-
-        return max(
-            fuzz.ratio(norm_a, norm_b),
-            fuzz.partial_ratio(norm_a, norm_b),
-            fuzz.token_sort_ratio(norm_a, norm_b),
-            fuzz.ratio(compact_a, compact_b),
-        )
+        return _fuzz_score_cached(norm_a, compact_a, norm_b, compact_b)
 
     @staticmethod
     def _apply_word_count_adjustment(score: int, title_words: list, ref_words: list) -> int:
@@ -146,7 +168,7 @@ class SearchRankingMixin:
 
     @staticmethod
     def _normalize_for_filter(text: str) -> str:
-        return normalize_title_for_filter(text)
+        return _normalize_title_for_filter_cached(text)
 
     @staticmethod
     def _matches_filter_query(title: str, filter_by_query: str) -> bool:

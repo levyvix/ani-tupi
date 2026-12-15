@@ -162,3 +162,209 @@ def test_partial_callback_still_reports_fast_source_at_deadline(monkeypatch):
         release.set()
         assert finished.wait(timeout=1)
         SearchRepository.reset_singleton()
+
+
+def _script_batched_repository(monkeypatch, repo, *, batches):
+    """Drive ``_search_with_incremental_results`` with deterministic batches.
+
+    Each batch is ``(source_name, results, clock_value)``. A single source can
+    complete per batch so tests control the exact order and timing of partial
+    snapshots without sleeps or real worker threads.
+    """
+    from concurrent.futures import Future
+
+    from services.repository import search_repository
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(search_repository, "_monotonic", lambda: clock["now"])
+
+    futures_by_source = {}
+    remaining_batches = list(batches)
+
+    def fake_submit(_pool, _fn, plugin, _query, _deadline):
+        future = Future()
+        futures_by_source[plugin.name] = future
+        return future
+
+    def fake_wait(pending, timeout=None, return_when=None):
+        source, results, now = remaining_batches.pop(0)
+        clock["now"] = now
+        future = futures_by_source[source]
+        future.set_result(search_repository._SourceSearchOutcome(results, completed_at=0.0))
+        return {future}, set(pending) - {future}
+
+    monkeypatch.setattr(search_repository, "submit_shared", fake_submit)
+    monkeypatch.setattr(search_repository, "wait", fake_wait)
+
+
+def _configure_sources(monkeypatch, repo, source_names):
+    monkeypatch.setattr(
+        search_repository,
+        "settings",
+        SimpleNamespace(
+            performance=SimpleNamespace(http_timeout=10.0),
+            plugins=SimpleNamespace(priority_order=list(source_names)),
+            cache=SimpleNamespace(search_cache_ttl_seconds=60),
+        ),
+    )
+    monkeypatch.setattr(repo, "_try_cache", lambda _query, _verbose: (None, 0))
+    monkeypatch.setattr(repo, "_save_cache", lambda _query, _verbose, _state=None: None)
+
+
+def _register_names(repo, source_names):
+    for name in source_names:
+        repo.register(
+            _Source(
+                name,
+                lambda _query, _name=name: [
+                    AnimeMetadata(
+                        title=f"{_name} anime",
+                        url=f"https://{_name}.example/anime",
+                        source=_name,
+                    )
+                ],
+            )
+        )
+
+
+def test_partial_snapshots_throttle_rapid_completions_and_force_final(monkeypatch):
+    SearchRepository.reset_singleton()
+    repo = SearchRepository()
+    updates = []
+    _register_names(repo, ["s1", "s2", "s3"])
+    _configure_sources(monkeypatch, repo, ["s1", "s2", "s3"])
+    _script_batched_repository(
+        monkeypatch,
+        repo,
+        batches=[
+            (
+                "s1",
+                [AnimeMetadata(title="s1 anime", url="https://s1.example/anime", source="s1")],
+                0.0,
+            ),
+            (
+                "s2",
+                [AnimeMetadata(title="s2 anime", url="https://s2.example/anime", source="s2")],
+                0.05,
+            ),
+            (
+                "s3",
+                [AnimeMetadata(title="s3 anime", url="https://s3.example/anime", source="s3")],
+                0.10,
+            ),
+        ],
+    )
+
+    try:
+        results = repo.search_anime(
+            "throttle",
+            verbose=False,
+            on_partial_results=lambda titles, metadata: updates.append(
+                (list(titles), dict(metadata))
+            ),
+        )
+
+        assert {result.title for result in results.results} == {
+            "s1 anime",
+            "s2 anime",
+            "s3 anime",
+        }
+        assert len(updates) == 2
+        first_titles, first_metadata = updates[0]
+        assert first_titles == ["s1 anime"]
+        assert first_metadata["pending_sources"] == ["s2", "s3"]
+        final_titles, final_metadata = updates[-1]
+        assert final_titles == ["s1 anime", "s2 anime", "s3 anime"]
+        assert final_metadata["pending_sources"] == []
+        assert final_metadata["completed_sources"] == ["s1", "s2", "s3"]
+        assert final_metadata["result_count"] == 3
+        assert len(final_metadata["titles_with_sources"]) == 3
+    finally:
+        SearchRepository.reset_singleton()
+
+
+def test_partial_snapshots_emit_again_after_interval_and_always_final(monkeypatch):
+    SearchRepository.reset_singleton()
+    repo = SearchRepository()
+    updates = []
+    _register_names(repo, ["s1", "s2", "s3"])
+    _configure_sources(monkeypatch, repo, ["s1", "s2", "s3"])
+    _script_batched_repository(
+        monkeypatch,
+        repo,
+        batches=[
+            (
+                "s1",
+                [AnimeMetadata(title="s1 anime", url="https://s1.example/anime", source="s1")],
+                0.0,
+            ),
+            (
+                "s2",
+                [AnimeMetadata(title="s2 anime", url="https://s2.example/anime", source="s2")],
+                0.2,
+            ),
+            (
+                "s3",
+                [AnimeMetadata(title="s3 anime", url="https://s3.example/anime", source="s3")],
+                0.21,
+            ),
+        ],
+    )
+
+    try:
+        repo.search_anime(
+            "interval",
+            verbose=False,
+            on_partial_results=lambda titles, metadata: updates.append(
+                (list(titles), dict(metadata))
+            ),
+        )
+
+        assert [len(titles) for titles, _metadata in updates] == [1, 2, 3]
+        assert updates[0][1]["pending_sources"] == ["s2", "s3"]
+        assert updates[1][1]["pending_sources"] == ["s3"]
+        assert updates[2][1]["pending_sources"] == []
+    finally:
+        SearchRepository.reset_singleton()
+
+
+def test_first_results_emit_immediately_after_empty_source_and_empty_batches_skip(monkeypatch):
+    SearchRepository.reset_singleton()
+    repo = SearchRepository()
+    updates = []
+    _register_names(repo, ["s1", "s2", "s3", "s4"])
+    _configure_sources(monkeypatch, repo, ["s1", "s2", "s3", "s4"])
+    _script_batched_repository(
+        monkeypatch,
+        repo,
+        batches=[
+            ("s1", [], 0.0),
+            ("s2", [], 0.01),
+            (
+                "s3",
+                [AnimeMetadata(title="s3 anime", url="https://s3.example/anime", source="s3")],
+                0.02,
+            ),
+            ("s4", [], 0.03),
+        ],
+    )
+
+    try:
+        repo.search_anime(
+            "first-results",
+            verbose=False,
+            on_partial_results=lambda titles, metadata: updates.append(
+                (list(titles), dict(metadata))
+            ),
+        )
+
+        assert [titles for titles, _metadata in updates] == [
+            [],
+            ["s3 anime"],
+            ["s3 anime"],
+        ]
+        assert updates[0][1]["pending_sources"] == ["s2", "s3", "s4"]
+        assert updates[1][1]["pending_sources"] == ["s4"]
+        assert updates[2][1]["pending_sources"] == []
+    finally:
+        SearchRepository.reset_singleton()
