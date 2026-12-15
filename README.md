@@ -248,6 +248,14 @@ e `airing_downloads.max_parallel_sources` (padrão 3 por anime). O limite de
 downloads simultâneos também respeita `anime_download.max_parallel_downloads`.
 Use 1 em ambos os campos do monitor para executar em sequência.
 
+Quando o monitor baixa episódios novos, envia uma notificação desktop resumindo
+os animes e episódios baixados usando `notify-send` (libnotify). A notificação é
+silenciosa quando nada novo foi baixado e pode ser desativada em
+`airing_downloads.notify_on_download`. Se `notify-send` ou a sessão gráfica não
+estiverem disponíveis, o ciclo continua normalmente e apenas registra um aviso.
+O ciclo agendado precisa da sessão gráfica acessível pelo `systemd --user`
+(`DISPLAY`/`WAYLAND_DISPLAY` e o barramento de sessão).
+
 `ani-tupi airing status` mostra a próxima execução, o último resultado do serviço,
 falhas consecutivas recentes e o último ciclo registrado pelo aplicativo. Um
 timer ativo pode chamar um executável que foi movido. Se o diagnóstico apontar

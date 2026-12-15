@@ -15,6 +15,16 @@ from services.anime.airing_download_scheduler import (
     AiringDownloadSettings,
     _CycleLock,
 )
+from services.anime.airing_notifications import DownloadNotice
+
+
+class RecordingNotifier:
+    def __init__(self):
+        self.notices = []
+
+    def notify(self, notices):
+        self.notices.append(list(notices))
+        return True
 
 
 def _entry(anilist_id: int, title: str, status: str = "RELEASING") -> dict:
@@ -58,10 +68,12 @@ def test_cycle_deduplicates_ids_isolates_failures_and_persists_state(tmp_path: P
             raise RuntimeError("source unavailable")
         return {"status": "completed", "successful": 2, "failed": 0, "skipped": 0}
 
+    notifier = RecordingNotifier()
     scheduler = AiringDownloadScheduler(
         client=FakeClient(entries),
         binding_resolver={1: {"source": "a"}, 2: {"source": "b"}},
         processor=process,
+        notifier=notifier,
         state_path=tmp_path / "state.json",
         lock_path=tmp_path / "lock",
         log_path=tmp_path / "monitor.log",
@@ -76,6 +88,92 @@ def test_cycle_deduplicates_ids_isolates_failures_and_persists_state(tmp_path: P
     saved = json.loads((tmp_path / "state.json").read_text())
     assert saved["status"] == "failed"
     assert saved["animes"][1]["anilist_id"] == 2
+    assert notifier.notices == [[DownloadNotice("Two", (), 2)]]
+
+
+def test_cycle_skip_notification_when_disabled_or_nothing_new(tmp_path: Path):
+    disabled_notifier = RecordingNotifier()
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([_entry(1, "One")]),
+        binding_resolver={1: {"source": "a"}},
+        processor=lambda *_: {"status": "completed", "successful": 1, "downloaded": [4]},
+        settings_obj=AiringDownloadSettings(notify_on_download=False),
+        notifier=disabled_notifier,
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+    scheduler.run_once()
+    assert disabled_notifier.notices == []
+
+    quiet_notifier = RecordingNotifier()
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([_entry(2, "Two")]),
+        binding_resolver={2: {"source": "a"}},
+        processor=lambda *_: {
+            "status": "skipped",
+            "reason": "already_downloaded",
+            "skipped": 1,
+        },
+        notifier=quiet_notifier,
+        state_path=tmp_path / "state2.json",
+        lock_path=tmp_path / "lock2",
+        log_path=tmp_path / "monitor2.log",
+    )
+    scheduler.run_once()
+    assert quiet_notifier.notices == []
+
+
+def test_cycle_notifies_each_anime_downloaded_episodes(tmp_path: Path):
+    notifier = RecordingNotifier()
+
+    def process(entry, _binding):
+        if entry["media"]["id"] == 1:
+            return {
+                "status": "completed",
+                "successful": 2,
+                "downloaded": [4, 5],
+                "failed": 0,
+                "skipped": 0,
+            }
+        return {"status": "completed", "successful": 1, "downloaded": [7]}
+
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([_entry(1, "One"), _entry(2, "Two")]),
+        binding_resolver={1: {"source": "a"}, 2: {"source": "b"}},
+        processor=process,
+        notifier=notifier,
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+
+    result = scheduler.run_once()
+
+    assert result.successful == 3
+    assert notifier.notices == [[DownloadNotice("One", (4, 5), 2), DownloadNotice("Two", (7,), 1)]]
+
+
+def test_cycle_notification_failure_does_not_fail_cycle(tmp_path: Path):
+    class BrokenNotifier:
+        def notify(self, _notices):
+            raise RuntimeError("notification daemon offline")
+
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([_entry(1, "One")]),
+        binding_resolver={1: {"source": "a"}},
+        processor=lambda *_: {"status": "completed", "successful": 1, "downloaded": [4]},
+        notifier=BrokenNotifier(),
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+
+    result = scheduler.run_once()
+
+    assert result.exit_code == 0
+    assert result.successful == 1
+    assert (tmp_path / "state.json").exists()
 
 
 def test_cycle_lock_reports_active_without_running_client(tmp_path: Path):
@@ -185,6 +283,7 @@ def test_mapped_source_episode_uses_source_number_for_storage(tmp_path: Path):
     result = scheduler._process_anime(_entry(7, "Mapped Anime"), binding, "Mapped Anime")
 
     assert result["successful"] == 1
+    assert result["downloaded"] == [5]
     assert download_calls[0]["range_input"] == "4"
     assert download_calls[0]["total_episodes"] == 4
     assert download_calls[0]["catalog_episode_number"] == 5
@@ -244,6 +343,7 @@ def test_aggregated_source_download_falls_back_to_next_playable_source(tmp_path:
     result = scheduler._process_anime(_entry(7, "Fallback Anime"), binding, "Fallback Anime")
 
     assert result["successful"] == 1
+    assert result["downloaded"] == [4]
     assert download_calls[0]["source"] == "source-b"
 
 

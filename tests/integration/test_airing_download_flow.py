@@ -123,11 +123,15 @@ def test_configure_predownload_play_local_then_refresh_online(tmp_path, monkeypa
         return True
 
     monkeypatch.setattr(service, "_download_file", fake_download)
+    notifications = []
     scheduler_kwargs = {
         "client": client,
         "repository": repository,
         "download_service": service,
         "binding_resolver": source_store,
+        "notifier": SimpleNamespace(
+            notify=lambda notices: notifications.append(list(notices)) or True
+        ),
         "state_path": state_dir / "state.json",
         "lock_path": state_dir / "lock",
         "log_path": state_dir / "monitor.log",
@@ -138,6 +142,9 @@ def test_configure_predownload_play_local_then_refresh_online(tmp_path, monkeypa
     assert first.successful == 1
     assert second.skipped == 1
     assert len(downloader_calls) == 1
+    assert len(notifications) == 1
+    assert notifications[0][0].title == "Example Anime"
+    assert notifications[0][0].episodes == (2,)
     assert client.mutations == 0
 
     assert source_store.effective(42).origin == "binding"
