@@ -4,8 +4,9 @@ import base64
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 
-from scrapers.plugins.anroll import AnRoll
+from scrapers.plugins.anroll import HEADERS, AnRoll
 
 ANIME_PAGE_HTML = """
 <html><body>
@@ -194,3 +195,91 @@ class TestAnRollSearchAnimeAndPlayer:
         mock_store.assert_called_once_with(
             container, event, "https://googlevideo.com/videoplayback?id=abc"
         )
+
+    @patch("scrapers.plugins.anroll.wait_for_media_url")
+    @patch("scrapers.plugins.anroll.store_player_source")
+    @patch("scrapers.plugins.anroll.SeleniumWebDriver")
+    def test_player_extraction_reuses_browser_between_calls(
+        self, mock_selenium_cls, mock_store, mock_wait
+    ):
+        mock_store.return_value = True
+        mock_wait.return_value = ("https://googlevideo.com/videoplayback?id=abc", 0.1)
+        driver = MagicMock()
+        mock_selenium_cls.return_value = driver
+        event = MagicMock()
+        event.is_set.return_value = False
+
+        self.scraper.search_player_src("https://anidrive.click/embed/abc", [], event)
+        self.scraper.search_player_src("https://anidrive.click/embed/def", [], event)
+
+        mock_selenium_cls.assert_called_once_with(user_agent=HEADERS["User-Agent"])
+        assert driver.driver.get.call_count == 2
+
+    @patch("scrapers.plugins.anroll.wait_for_media_url")
+    @patch("scrapers.plugins.anroll.store_player_source")
+    @patch("scrapers.plugins.anroll.SeleniumWebDriver")
+    def test_close_quits_cached_browser_once(self, mock_selenium_cls, mock_store, mock_wait):
+        mock_store.return_value = True
+        mock_wait.return_value = ("https://googlevideo.com/videoplayback?id=abc", 0.1)
+        driver = MagicMock()
+        mock_selenium_cls.return_value = driver
+        event = MagicMock()
+        event.is_set.return_value = False
+
+        self.scraper.search_player_src("https://anidrive.click/embed/abc", [], event)
+        self.scraper.close()
+        self.scraper.close()
+
+        driver.close.assert_called_once()
+        assert self.scraper._driver is None
+
+    @patch("scrapers.plugins.anroll.wait_for_media_url")
+    @patch("scrapers.plugins.anroll.store_player_source")
+    @patch("scrapers.plugins.anroll.SeleniumWebDriver")
+    def test_player_extraction_recreates_browser_after_failure(
+        self, mock_selenium_cls, mock_store, mock_wait
+    ):
+        mock_store.return_value = True
+        first = MagicMock()
+        second = MagicMock()
+        mock_selenium_cls.side_effect = [first, second]
+        mock_wait.side_effect = [
+            (None, 0.1),
+            ("https://googlevideo.com/videoplayback?id=xyz", 0.1),
+        ]
+        event = MagicMock()
+        event.is_set.return_value = False
+
+        with pytest.raises(ValueError):
+            self.scraper.search_player_src("https://anidrive.click/embed/abc", [], event)
+
+        first.close.assert_called_once()
+
+        self.scraper.search_player_src("https://anidrive.click/embed/def", [], event)
+
+        assert mock_selenium_cls.call_count == 2
+        assert self.scraper._driver is second
+
+    @patch("scrapers.plugins.anroll.SeleniumWebDriver")
+    def test_ensure_driver_recreates_crashed_session(self, mock_selenium_cls):
+        class CrashingHandle:
+            @property
+            def window_handles(self):
+                raise RuntimeError("browser crashed")
+
+        dead = MagicMock()
+        dead.driver = CrashingHandle()
+        alive = MagicMock()
+        mock_selenium_cls.side_effect = [dead, alive]
+
+        assert self.scraper._ensure_driver() is dead
+        assert self.scraper._ensure_driver() is alive
+
+        dead.close.assert_called_once()
+        assert mock_selenium_cls.call_count == 2
+
+
+def test_extraction_user_agent_matches_mpv_user_agent():
+    from utils.playback_hints import DEFAULT_STREAM_USER_AGENT
+
+    assert HEADERS["User-Agent"] == DEFAULT_STREAM_USER_AGENT
