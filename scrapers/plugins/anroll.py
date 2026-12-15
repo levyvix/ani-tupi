@@ -34,6 +34,24 @@ _TITLE_LEG_RE = re.compile(r"\s*\(?Legendado\)?\s*$", re.IGNORECASE)
 _EPISODE_NUMBER_RE = re.compile(r"(?:epis[oó]dio|ep\.?)[\s-]*(\d+)", re.IGNORECASE)
 
 
+def _anime_slug(url: str) -> str | None:
+    """Return the anime slug from an AnRoll series page URL."""
+    parts = [part for part in urlparse(url).path.split("/") if part]
+    if len(parts) >= 2 and parts[-2] in {"anime", "animes"}:
+        return parts[-1].casefold()
+    return None
+
+
+def _belongs_to_anime(href: str, anime_slug: str | None) -> bool:
+    """Reject episode links that belong to another season of the same franchise."""
+    if not anime_slug:
+        return True
+    path = urlparse(href).path
+    if not path.startswith("/episodios/"):
+        return True
+    return path.casefold().startswith(f"/episodios/{anime_slug}-episodio-")
+
+
 class AnRoll:
     name = "anroll"
     base_url = BASE_URL
@@ -131,12 +149,13 @@ class AnRoll:
                 url, headers=HEADERS, timeout=REQUEST_TIMEOUT, follow_redirects=True
             )
             soup = BeautifulSoup(response.text, "html.parser")
+            anime_slug = _anime_slug(url)
             titles = []
             urls = []
             for a in soup.select("a.ep-text-item"):
                 href = str(a.get("href", ""))
                 ep_num = a.get("data-ep", "")
-                if not href or not ep_num:
+                if not href or not ep_num or not _belongs_to_anime(href, anime_slug):
                     continue
                 if not href.startswith("http"):
                     href = BASE_URL + href
@@ -147,7 +166,7 @@ class AnRoll:
                 seen: set[str] = set()
                 for anchor in soup.select(".episodes a[href*='/episodios/']"):
                     href = urljoin(BASE_URL, str(anchor.get("href", "")))
-                    if href in seen:
+                    if href in seen or not _belongs_to_anime(href, anime_slug):
                         continue
                     match = _EPISODE_NUMBER_RE.search(anchor.get_text(" ", strip=True))
                     if not match:
