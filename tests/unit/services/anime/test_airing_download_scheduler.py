@@ -426,6 +426,7 @@ def test_parallel_cycle_reuses_catalog_and_skips_alternative_players(
         path.write_bytes(b"x" * (2 * 1024 * 1024))
         catalog.register_episode("Same title", 4, path, anilist_id=anime_id, source="sushianimes")
 
+    notifier = RecordingNotifier()
     pages = []
     listings = Barrier(4, timeout=5)
     transfers = Barrier(2, timeout=5)
@@ -470,6 +471,7 @@ def test_parallel_cycle_reuses_catalog_and_skips_alternative_players(
             download_service=service,
             binding_resolver=store,
             ensure_sources=load,
+            notifier=notifier,
             settings_obj=AiringDownloadSettings(
                 max_parallel_anime=2, max_parallel_sources=2, max_attempts=1
             ),
@@ -490,8 +492,12 @@ def test_parallel_cycle_reuses_catalog_and_skips_alternative_players(
     ]
     assert len(pages) == 6
     pages.clear()
+    assert notifier.notices == [
+        [DownloadNotice("Same title", (5,), 1), DownloadNotice("Same title", (5,), 1)]
+    ]
     second = cycle()
     assert second.already_downloaded == 2
     assert second.pending == 0
     assert not pages
     assert loads == [True]
+    assert len(notifier.notices) == 1

@@ -17,6 +17,10 @@ NOTIFICATION_TITLE = "Episódios baixados"
 NOTIFICATION_TIMEOUT_SECONDS = 5
 
 
+def _find_notify_send(name: str) -> str | None:
+    return shutil.which(name)
+
+
 @dataclass(frozen=True)
 class DownloadNotice:
     """One anime's newly downloaded episodes in a monitor cycle."""
@@ -37,10 +41,10 @@ class AiringDownloadNotifier:
         self,
         *,
         runner: Callable[..., subprocess.CompletedProcess] | None = None,
-        which: Callable[[str], str | None] = shutil.which,
+        which: Callable[[str], str | None] | None = None,
     ) -> None:
         self.runner = runner or subprocess.run
-        self.which = which
+        self.which = which or _find_notify_send
 
     def notify(self, notices: Sequence[DownloadNotice]) -> bool:
         """Notify about non-empty download notices; never raise to the monitor."""

@@ -63,6 +63,14 @@ def reset_repository(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def block_desktop_notifications(monkeypatch):
+    """Never send real desktop notifications during a test run."""
+    from services.anime import airing_notifications
+
+    monkeypatch.setattr(airing_notifications, "_find_notify_send", lambda _name: None)
+
+
+@pytest.fixture(autouse=True)
 def reset_shared_executors():
     """Shut down shared search pools so tests never leave worker threads behind."""
     from services import shared_executors
