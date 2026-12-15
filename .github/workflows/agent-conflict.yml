@@ -19,6 +19,10 @@ env:
 
 jobs:
   discover:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.event.pull_request.head.ref, 'bot/issue-'))
     runs-on: ubuntu-latest
     outputs:
       prs: ${{ steps.find.outputs.prs }}
@@ -204,13 +208,27 @@ jobs:
             git diff --name-only --diff-filter=U
             exit 1
           fi
+          : > /tmp/touched.txt
           if [ -f /tmp/conflicts.txt ]; then
-            while IFS= read -r file; do
-              if grep -nE '^(<<<<<<< |>>>>>>> |=======$)' "$file"; then
-                echo "::error::Marcadores de conflito remanescentes em $file"
-                exit 1
-              fi
-            done < /tmp/conflicts.txt
+            cat /tmp/conflicts.txt >> /tmp/touched.txt
+          fi
+          git diff --name-only >> /tmp/touched.txt
+          git ls-files --others --exclude-standard >> /tmp/touched.txt
+          sort -u /tmp/touched.txt -o /tmp/touched.txt
+          echo "Arquivos tocados na resolução:"; cat /tmp/touched.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/touched.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Arquivos proibidos tocados: $FORBIDDEN"
+            exit 1
+          fi
+          while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            if grep -InE '^(<<<<<<< |>>>>>>> |=======$)' "$file"; then
+              echo "::error::Marcadores de conflito remanescentes em $file"
+              exit 1
+            fi
+          done < /tmp/touched.txt
+          if [ -s /tmp/touched.txt ]; then
             git add -A
           fi
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -220,4 +238,4 @@ jobs:
           git push origin "HEAD:$HEAD_REF"
           gh pr edit "$PR" --repo "${{ github.repository }}" --remove-label bot:blocked || true
           gh pr comment "$PR" --repo "${{ github.repository }}" \
-            --body "🤖 Conflitos com \`master\` resolvidos automaticamente; aguardando CI e revisão."
+            --body "🤖 Branch sincronizada com \`master\` automaticamente; aguardando CI e revisão."
