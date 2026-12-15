@@ -1,10 +1,90 @@
 """User-facing selection helpers for anime search results."""
 
+import threading
+
+from models.anime import SearchResults
 from services.anime.search_result_models import (
     ContextualSearchResults,
     DualSearchResults,
     ManualSearchSelection,
 )
+
+WAIT_FOR_ALL_SOURCES_LABEL = "⏳ Aguardar todas as fontes"
+
+
+class PartialSearchChooser:
+    """Offer already-found results while slower sources are still running.
+
+    The chooser is driven by ``SearchRepository`` partial-result callbacks. When
+    the user picks a partial result (or cancels), it signals the cancellation
+    event so the repository stops waiting for remaining sources immediately.
+    """
+
+    def __init__(self, *, query: str, ui):
+        self.query = query
+        self.ui = ui
+        self.cancel_event = threading.Event()
+        self.selection: ManualSearchSelection | None = None
+        self._prompted = False
+
+    def on_partial_results(self, titles: list[str], metadata: dict) -> None:
+        if self._prompted or self.selection is not None:
+            return
+        pending_sources = metadata.get("pending_sources") or []
+        if not pending_sources:
+            return
+
+        search_results = metadata.get("search_results")
+        display_titles = metadata.get("titles_with_sources")
+        if display_titles is None and isinstance(search_results, SearchResults):
+            display_titles = search_results.get_anime_titles_with_sources()
+        display_titles = list(display_titles or [])
+        if not display_titles:
+            return
+
+        completed = len(metadata.get("completed_sources", []))
+        total = metadata.get("total_sources", completed + len(pending_sources))
+        self._prompted = True
+
+        stop_loading = getattr(self.ui, "stop_loading", None)
+        if callable(stop_loading):
+            stop_loading()
+
+        selected = self.ui.menu_navigate(
+            [WAIT_FOR_ALL_SOURCES_LABEL, *display_titles],
+            msg=f"Escolha o Anime. (resultados parciais: {completed}/{total} fontes)",
+            enable_search=False,
+        )
+        snapshot = search_results if isinstance(search_results, SearchResults) else None
+        used_query = metadata.get("used_query") or self.query
+
+        if not selected:
+            self.cancel_event.set()
+            self.selection = ManualSearchSelection(
+                selected_anime=None,
+                source=None,
+                was_cancelled=True,
+                search_query_used=used_query,
+                search_results=snapshot,
+            )
+            return
+
+        if selected == WAIT_FOR_ALL_SOURCES_LABEL:
+            return
+
+        self.cancel_event.set()
+        selected_anime = selected.split(" [")[0]
+        source = None
+        if " [" in selected and selected.endswith("]"):
+            source = selected.split(" [")[1].rstrip("]")
+
+        self.selection = ManualSearchSelection(
+            selected_anime=selected_anime,
+            source=source,
+            was_cancelled=False,
+            search_query_used=used_query,
+            search_results=snapshot,
+        )
 
 
 def select_manual_search_results(
@@ -149,4 +229,9 @@ def select_dual_search_results(
     )
 
 
-__all__ = ["select_dual_search_results", "select_manual_search_results"]
+__all__ = [
+    "PartialSearchChooser",
+    "WAIT_FOR_ALL_SOURCES_LABEL",
+    "select_dual_search_results",
+    "select_manual_search_results",
+]
