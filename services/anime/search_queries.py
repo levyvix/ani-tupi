@@ -1,7 +1,6 @@
 """Contextual, dual and fallback query helpers for anime search."""
 
 from models.config import settings
-from services.anime.search_state import IncrementalSearchState
 from services.anime.search_result_models import (
     ContextualSearchResults,
     DualSearchResults,
@@ -56,44 +55,15 @@ def contextual_incremental_search(
     )
 
 
-def _parallel_contextual_search_worker(query: str, reference_title: str) -> dict:
-    """Run a contextual search in an isolated process and return serializable data."""
-    from scrapers import loader
+def _contextual_search_worker(query: str, reference_title: str) -> ContextualSearchResults:
+    """Run one contextual search in a worker thread.
 
-    loader.load_plugins(rep.register)
-    result = contextual_incremental_search(query, reference_title=reference_title)
-    return {
-        "used_query": result.used_query,
-        "titles_with_sources": result.titles_with_sources,
-        "search_results": (
-            result.search_results.model_dump(mode="python") if result.search_results else None
-        ),
-    }
-
-
-def _search_results_from_serialized(query: str, payload: dict) -> ContextualSearchResults:
-    """Rebuild minimal contextual results from a serialized worker payload."""
-    used_query = payload.get("used_query") or query
-    search_results_payload = payload.get("search_results")
-    search_results = (
-        SearchResults.model_validate(search_results_payload) if search_results_payload else None
-    )
-    state = IncrementalSearchState()
-    if payload.get("titles_with_sources"):
-        word_count = max(1, len(used_query.split()))
-        state.add_result(
-            word_count=word_count,
-            query=used_query,
-            results=list(payload["titles_with_sources"]),
-            used_query=used_query,
-            search_results=search_results,
-        )
-    return ContextualSearchResults(
-        state=state,
-        titles_with_sources=list(payload.get("titles_with_sources", [])),
-        used_query=used_query,
-        search_results=search_results,
-    )
+    The repository owns a ``_SearchState`` per ``search_anime`` invocation, so
+    two workers can share this process without mixing their result sets.
+    Scrapers keep no shared mutable state across calls: HTTP uses the pooled,
+    thread-safe client and Selenium plugins open a driver per call.
+    """
+    return contextual_incremental_search(query, reference_title=reference_title)
 
 
 def _find_anime_search_results(selected_anime: str, *fallback_queries: str) -> SearchResults | None:
@@ -113,58 +83,27 @@ def _find_anime_search_results(selected_anime: str, *fallback_queries: str) -> S
     return None
 
 
-def _ensure_anime_sources_in_repo(selected_anime: str, *fallback_queries: str) -> bool:
-    """Populate ``anime_to_urls`` after searches that ran outside the main process.
-
-    Dual contextual search uses worker processes, so their repository state is not
-    visible here. Re-run lightweight scraper searches in-process until the chosen
-    anime title is registered.
-    """
-    if rep.anime_to_urls.get(selected_anime):
-        return True
-
-    candidates: list[str] = []
-    seen: set[str] = set()
-    for query in (selected_anime, *fallback_queries):
-        cleaned = (query or "").strip()
-        if not cleaned:
-            continue
-        key = cleaned.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append(cleaned)
-
-    for candidate in candidates:
-        rep.search_anime(candidate, verbose=False)
-        if rep.anime_to_urls.get(selected_anime):
-            return True
-
-    return bool(rep.anime_to_urls.get(selected_anime))
-
-
 def run_dual_contextual_search(user_query: str, official_query: str) -> DualSearchResults:
-    """Run user query and official-title query in parallel and return both result sets."""
-    from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+    """Run user query and official-title query in parallel worker threads.
 
-    with ProcessPoolExecutor(max_workers=2) as executor:
-        user_future = executor.submit(
-            _parallel_contextual_search_worker,
-            user_query,
-            user_query,
-        )
-        official_future = executor.submit(
-            _parallel_contextual_search_worker,
-            official_query,
-            official_query,
-        )
+    Both searches run in this process but stay independent: every
+    ``search_anime`` call builds and publishes its own ``_SearchState`` and
+    returns an immutable ``SearchResults`` snapshot. Running them in threads
+    avoids spawning processes, reloading plugins, and re-searching to rebuild
+    repository state in the main process.
+    """
+    from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="dual-search") as executor:
+        user_future = executor.submit(_contextual_search_worker, user_query, user_query)
+        official_future = executor.submit(_contextual_search_worker, official_query, official_query)
         futures = (user_future, official_future)
         # Wait for both to settle (or for the first failure). This ensures a
         # failure in one future never leaves the other's result unretrieved.
         wait(futures, return_when=FIRST_EXCEPTION)
         try:
-            user_payload = user_future.result()
-            official_payload = official_future.result()
+            user_results = user_future.result()
+            official_results = official_future.result()
         except BaseException:
             # Cancel anything still pending, then let the ``with`` block's
             # shutdown(wait=True) reap the running worker, and re-raise.
@@ -174,9 +113,9 @@ def run_dual_contextual_search(user_query: str, official_query: str) -> DualSear
 
     return DualSearchResults(
         user_query=user_query,
-        user_results=_search_results_from_serialized(user_query, user_payload),
+        user_results=user_results,
         official_query=official_query,
-        official_results=_search_results_from_serialized(official_query, official_payload),
+        official_results=official_results,
     )
 
 
