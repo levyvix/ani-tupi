@@ -69,9 +69,12 @@ def _calculate_confidence(query: str, candidates: tuple[str, ...]) -> int:
 
 
 def _run_with_timeout(fn, timeout: float):
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
         future = executor.submit(fn)
         return future.result(timeout=timeout)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 @dataclass(frozen=True)
