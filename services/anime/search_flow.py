@@ -186,6 +186,14 @@ def search_anime_flow(args):
     if fallback_resolution:
         fallback_queries.append(fallback_resolution.resolved_title)
 
+    # Selection from the dual/manual search already carries the invocation
+    # snapshot. Only fall back to a fresh scraper search when that snapshot has
+    # no sources for the chosen title.
+    if selected_search_results is not None and not selected_search_results.get_sources_for_title(
+        selected_anime
+    ):
+        selected_search_results = None
+
     if selected_search_results is None:
         selected_search_results = search_queries._find_anime_search_results(
             selected_anime, *fallback_queries

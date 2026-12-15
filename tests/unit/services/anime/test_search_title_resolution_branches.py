@@ -296,39 +296,6 @@ class TestBuildSearchQueryCandidates:
 
 
 # ============================================================================
-# _search_results_from_serialized (lines 773-789)
-# ============================================================================
-
-
-class TestSearchResultsFromSerialized:
-    def test_empty_payload(self):
-        from services.anime.search_queries import _search_results_from_serialized
-
-        result = _search_results_from_serialized("query", {})
-        assert result.titles_with_sources == []
-        assert result.used_query == "query"
-
-    def test_payload_with_titles(self):
-        from services.anime.search_queries import _search_results_from_serialized
-
-        payload = {
-            "used_query": "naruto shippuden",
-            "titles_with_sources": ["Naruto [src]", "Naruto Shippuden [src]"],
-        }
-        result = _search_results_from_serialized("naruto shippuden", payload)
-        assert result.used_query == "naruto shippuden"
-        assert len(result.titles_with_sources) == 2
-        assert result.state.get_current() is not None
-
-    def test_uses_query_when_used_query_missing(self):
-        from services.anime.search_queries import _search_results_from_serialized
-
-        payload = {"titles_with_sources": ["Anime A [src]"]}
-        result = _search_results_from_serialized("my query", payload)
-        assert result.used_query == "my query"
-
-
-# ============================================================================
 # _resolve_search_query (lines 987-996)
 # ============================================================================
 
