@@ -2,16 +2,41 @@
 
 import re
 from collections import defaultdict
-from threading import Lock, Thread
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, wait
+from dataclasses import dataclass
+from threading import Event, Lock
+from time import monotonic
+from typing import Any
 
+from models.anime import EpisodeData
+from models.config import settings
+from scrapers.core.search_deadline import (
+    SearchDeadlineExceeded,
+    current_search_deadline,
+    use_search_deadline,
+)
 from services.repository.episode_cache import fetch_episode_batches
 from services.repository.source_priority import order_sources, record_source_failure
-from models.anime import EpisodeData
+from services.shared_executors import SCRAPER_POOL, cancel_shared_futures, submit_shared
 from utils.logging import get_logger
 
 __all__ = ["EpisodeRepository", "parse_episode_number", "sort_by_priority"]
 
 logger = get_logger(__name__)
+
+EpisodePartialResultsCallback = Callable[[dict[str, Any]], None]
+
+# Poll interval used only when callers provide a cancellation event so a user
+# action can interrupt the wait before the episode-search deadline is reached.
+_CANCEL_POLL_INTERVAL = 0.05
+
+
+@dataclass(frozen=True)
+class _EpisodeSourceOutcome:
+    batches: list
+    completed_at: float
+    error: Exception | None = None
 
 
 def sort_by_priority(items: list, priority_order: list[str], source_index: int = 1) -> list:
@@ -92,6 +117,7 @@ class EpisodeRepository:
         self.anime_episodes_seasons = defaultdict(list)  # Season info for each episode
         self.last_search_failures = defaultdict(list)
         self._failure_lock = Lock()
+        self._write_lock = Lock()
 
         EpisodeRepository._initialized = True
 
@@ -149,26 +175,27 @@ class EpisodeRepository:
             season=season,
         )
 
-        # Check if entry for (anime, source) already exists
-        existing_index = None
-        for i, (_, existing_source) in enumerate(self.anime_episodes_urls[anime]):
-            if existing_source == source:
-                existing_index = i
-                break
+        with self._write_lock:
+            # Check if entry for (anime, source) already exists
+            existing_index = None
+            for i, (_, existing_source) in enumerate(self.anime_episodes_urls[anime]):
+                if existing_source == source:
+                    existing_index = i
+                    break
 
-        if existing_index is not None:
-            # Replace existing entry
-            self.anime_episodes_numbers[anime][existing_index] = episode_data.episode_numbers
-            self.anime_episodes_urls[anime][existing_index] = (
-                episode_data.episode_urls,
-                source,
-            )
-            self.anime_episodes_seasons[anime][existing_index] = season
-        else:
-            # Add new entry
-            self.anime_episodes_numbers[anime].append(episode_data.episode_numbers)
-            self.anime_episodes_urls[anime].append((episode_data.episode_urls, source))
-            self.anime_episodes_seasons[anime].append(season)
+            if existing_index is not None:
+                # Replace existing entry
+                self.anime_episodes_numbers[anime][existing_index] = episode_data.episode_numbers
+                self.anime_episodes_urls[anime][existing_index] = (
+                    episode_data.episode_urls,
+                    source,
+                )
+                self.anime_episodes_seasons[anime][existing_index] = season
+            else:
+                # Add new entry
+                self.anime_episodes_numbers[anime].append(episode_data.episode_numbers)
+                self.anime_episodes_urls[anime].append((episode_data.episode_urls, source))
+                self.anime_episodes_seasons[anime].append(season)
 
     @staticmethod
     def _infer_season_from_title(title: str) -> int | None:
@@ -385,6 +412,30 @@ class EpisodeRepository:
         """
         cls._instance = None
 
+    @staticmethod
+    def _fetch_source(
+        plugin,
+        anime: str,
+        url: str,
+        params: dict | None,
+        anilist_id: int | None,
+        deadline: float,
+    ) -> _EpisodeSourceOutcome:
+        """Fetch one source's episode batches under a cooperative deadline."""
+        try:
+            with use_search_deadline(deadline):
+                batches = fetch_episode_batches(plugin, anime, url, params, anilist_id)
+            return _EpisodeSourceOutcome(list(batches or []), monotonic())
+        except Exception as exc:
+            logger.warning(
+                "Failed to load episodes for '%s' from source '%s': %r",
+                anime,
+                getattr(plugin, "name", "unknown"),
+                exc,
+                exc_info=True,
+            )
+            return _EpisodeSourceOutcome([], monotonic(), error=exc)
+
     def search_episodes(
         self,
         anime: str,
@@ -392,6 +443,9 @@ class EpisodeRepository:
         source_filter: str | None = None,
         source_entries: list[tuple[str, str, dict]] | None = None,
         anilist_id: int | None = None,
+        *,
+        on_partial_results: EpisodePartialResultsCallback | None = None,
+        cancel_event: Event | None = None,
     ) -> None:
         """Search for episodes from all sources or a specific source.
 
@@ -400,6 +454,10 @@ class EpisodeRepository:
             anime_to_urls: Dict mapping anime titles to (url, source, params) tuples
             source_filter: Optional source name to search only that source (e.g., "animefire")
             source_entries: Optional entries taken from one SearchResults snapshot.
+            anilist_id: Optional AniList ID used for cache keys.
+            on_partial_results: Optional callback receiving a metadata snapshot as
+                each source finishes.
+            cancel_event: Optional cooperative cancellation event.
         """
         urls_and_scrapers = (
             list(source_entries) if source_entries is not None else anime_to_urls.get(anime, [])
@@ -414,74 +472,164 @@ class EpisodeRepository:
                 if source == source_filter
             ]
 
-        # Build threads safely, avoiding potential race conditions
-        threads = []
-        for url, source, params in urls_and_scrapers:
-            # Handle invalid source names (e.g., "animefire, animesdigital")
-            actual_source = source
+        deadline = monotonic() + settings.performance.search_timeout_seconds
+        budget = current_search_deadline()
+        if budget is not None:
+            deadline = min(deadline, budget)
 
-            # If source is not valid, try to detect from URL
-            if actual_source not in self.sources:
-                # Try comma-separated sources
-                if "," in actual_source:
-                    # Split and try the first valid one
+        future_to_source: dict = {}
+        futures: list = []
+        pending: set = set()
+        completed_sources: list[str] = []
+        timed_out_sources: list[str] = []
+        cancelled_sources: list[str] = []
+        failed_sources: list[str] = []
+
+        def record_failure(source_name: str, message: str) -> None:
+            with self._failure_lock:
+                self.last_search_failures[anime].append((source_name, message))
+
+        def emit_partial_results() -> None:
+            if on_partial_results is None:
+                return
+            metadata = {
+                "anime": anime,
+                "total_sources": len(future_to_source),
+                "completed_sources": list(completed_sources),
+                "pending_sources": [
+                    future_to_source[future] for future in pending if future in future_to_source
+                ],
+                "timed_out_sources": list(dict.fromkeys(timed_out_sources)),
+                "cancelled_sources": list(dict.fromkeys(cancelled_sources)),
+                "failed_sources": list(dict.fromkeys(failed_sources)),
+                "episode_count": len(self.get_episode_list(anime)),
+            }
+            try:
+                on_partial_results(metadata)
+            except Exception as exc:
+                logger.warning(
+                    "Partial episode results callback failed for %r: %r",
+                    anime,
+                    exc,
+                    exc_info=True,
+                )
+
+        try:
+            for url, source, params in urls_and_scrapers:
+                # Handle invalid source names (e.g., "animefire, animesdigital")
+                actual_source = source
+
+                # If source is not valid, try comma-separated source fallbacks
+                if actual_source not in self.sources and "," in actual_source:
                     for candidate_source in actual_source.split(","):
                         candidate_source = candidate_source.strip()
                         if candidate_source in self.sources:
                             actual_source = candidate_source
                             break
 
-            # Only create thread if we have a valid source
-            if actual_source in self.sources:
+                if actual_source not in self.sources:
+                    continue
 
-                def worker(
-                    source_name: str = actual_source,
-                    episode_url: str = url,
-                    episode_params: dict | None = params,
-                ) -> None:
-                    try:
-                        batches = fetch_episode_batches(
-                            self.sources[source_name],
-                            anime,
-                            episode_url,
-                            episode_params,
-                            anilist_id,
-                        )
-                        for batch in batches or []:
-                            self.add_episode_list(
-                                anime,
-                                batch.titles,
-                                batch.urls,
-                                batch.source,
-                                batch.season,
-                            )
-                    except Exception as exc:
-                        record_source_failure(source_name)
-                        with self._failure_lock:
-                            self.last_search_failures[anime].append((source_name, str(exc)))
-                        logger.warning(
-                            "Failed to load episodes for '%s' from source '%s': %r",
-                            anime,
-                            source_name,
-                            exc,
-                            exc_info=True,
-                        )
-
-                th = Thread(
-                    target=worker,
-                    name=f"search_episodes:{actual_source}:{anime}",
-                    daemon=True,
+                future = submit_shared(
+                    SCRAPER_POOL,
+                    self._fetch_source,
+                    self.sources[actual_source],
+                    anime,
+                    url,
+                    params,
+                    anilist_id,
+                    deadline,
                 )
-                threads.append(th)
+                future_to_source[future] = actual_source
+                futures.append(future)
 
-        for th in threads:
-            th.start()
+            pending = set(future_to_source)
+            if not pending:
+                return
 
-        if not threads:
-            return
+            cancelled = False
+            while pending:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
 
-        for th in threads:
-            th.join()
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    break
+
+                wait_timeout = remaining
+                if cancel_event is not None:
+                    wait_timeout = min(remaining, _CANCEL_POLL_INTERVAL)
+
+                done, pending = wait(
+                    pending,
+                    timeout=wait_timeout,
+                    return_when=FIRST_COMPLETED,
+                )
+                if not done:
+                    continue
+
+                for future in done:
+                    source_name = future_to_source[future]
+                    try:
+                        outcome = future.result()
+                    except Exception as exc:
+                        outcome = _EpisodeSourceOutcome([], monotonic(), error=exc)
+
+                    if isinstance(outcome.error, SearchDeadlineExceeded) or (
+                        outcome.completed_at >= deadline
+                    ):
+                        timed_out_sources.append(source_name)
+                        record_source_failure(source_name)
+                        record_failure(
+                            source_name,
+                            str(outcome.error) or "Anime source search deadline exceeded",
+                        )
+                        continue
+
+                    if outcome.error is not None:
+                        failed_sources.append(source_name)
+                        record_source_failure(source_name)
+                        record_failure(source_name, str(outcome.error))
+                        continue
+
+                    for batch in outcome.batches:
+                        self.add_episode_list(
+                            anime,
+                            batch.titles,
+                            batch.urls,
+                            batch.source,
+                            batch.season,
+                        )
+                    completed_sources.append(source_name)
+
+                emit_partial_results()
+
+            if pending:
+                if cancelled:
+                    cancelled_sources.extend(future_to_source[future] for future in pending)
+                    logger.info(
+                        "Episode search cancelled for '%s'; keeping %d completed source(s)",
+                        anime,
+                        len(completed_sources),
+                    )
+                else:
+                    pending_timed_out = [future_to_source[future] for future in pending]
+                    timed_out_sources.extend(pending_timed_out)
+                    for source_name in pending_timed_out:
+                        record_source_failure(source_name)
+                        record_failure(source_name, "Anime source search deadline exceeded")
+                    logger.warning(
+                        "Timeout ao carregar episódios de '%s' nas fontes: %s",
+                        anime,
+                        ", ".join(pending_timed_out),
+                    )
+                for future in pending:
+                    future.cancel()
+        finally:
+            # Cancel only this call's work; retire the pool if late tasks still
+            # run so a stuck source cannot occupy workers needed by new searches.
+            cancel_shared_futures(SCRAPER_POOL, futures)
 
     def get_last_search_failures(self, anime: str) -> list[tuple[str, str]]:
         """Return scraper failures from the most recent episode search for an anime."""

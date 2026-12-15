@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from argparse import Namespace
 from contextlib import nullcontext
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from models.models import (
     AniListAnime,
@@ -213,7 +213,9 @@ def test_search_anime_flow_cache_hit_prefers_original_query_before_jikan_resolut
 
     assert result == ("Dandadan", 0, "animefire")
     mock_rep.search_episodes.assert_called_once_with(
-        "Dandadan", search_results=mock_rep.search_anime.return_value
+        "Dandadan",
+        search_results=mock_rep.search_anime.return_value,
+        on_partial_results=ANY,
     )
     mock_resolve_query.assert_called_once_with("Dandadan")
 
@@ -606,4 +608,6 @@ def test_search_anime_flow_reuses_dual_search_results_without_research():
     assert result == ("Dandadan", 0, "animefire")
     mock_find.assert_not_called()
     mock_rep.search_anime.assert_not_called()
-    mock_rep.search_episodes.assert_called_once_with("Dandadan", search_results=snapshot)
+    mock_rep.search_episodes.assert_called_once_with(
+        "Dandadan", search_results=snapshot, on_partial_results=ANY
+    )

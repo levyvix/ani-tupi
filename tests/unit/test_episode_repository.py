@@ -1,9 +1,13 @@
 """Tests for EpisodeRepository class."""
 
 import time
+from threading import Event
 
 import pytest
+from models.config import settings
 from models.models import ScrapedEpisodes
+from scrapers.core.search_deadline import current_search_deadline, sleep_with_search_deadline
+from services import shared_executors
 from services.repository.episode_repository import EpisodeRepository
 
 
@@ -330,6 +334,238 @@ class TestEpisodeRepository:
 
         assert slow_ran, "slow source must complete before search_episodes returns"
         assert episode_repo.get_episode_list("One Piece") == [1, 2]
+
+    def test_search_episodes_deadline_returns_fast_partial_and_retires_pool(
+        self, episode_repo, monkeypatch
+    ):
+        """A stuck source must not block fast results or the next search."""
+        monkeypatch.setattr(settings.performance, "search_timeout_seconds", 0.1)
+        monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+        started = Event()
+        release = Event()
+        finished = Event()
+
+        class FastScraper:
+            name = "fast"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [
+                    ScrapedEpisodes(
+                        titles=["Ep1", "Ep2"],
+                        urls=["http://u1.com", "http://u2.com"],
+                        source="fast",
+                    )
+                ]
+
+        class SlowScraper:
+            name = "slow"
+
+            def search_episodes(self, anime: str, url: str, params):
+                started.set()
+                try:
+                    release.wait(timeout=2)
+                    return [
+                        ScrapedEpisodes(titles=["Ep1"], urls=["http://slow.com"], source="slow")
+                    ]
+                finally:
+                    finished.set()
+
+        class FreshScraper:
+            name = "fresh"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [ScrapedEpisodes(titles=["Ep1"], urls=["http://fresh.com"], source="fresh")]
+
+        episode_repo.set_sources(
+            {"fast": FastScraper(), "slow": SlowScraper(), "fresh": FreshScraper()}
+        )
+        began = time.monotonic()
+        try:
+            episode_repo.search_episodes(
+                "Blocked",
+                {
+                    "Blocked": [
+                        ("http://fast.example", "fast", None),
+                        ("http://slow.example", "slow", None),
+                    ]
+                },
+            )
+            elapsed = time.monotonic() - began
+            assert elapsed < 1
+            assert started.wait(timeout=1)
+            assert episode_repo.get_episode_list("Blocked") == [1, 2]
+            failures = episode_repo.get_last_search_failures("Blocked")
+            assert failures == [("slow", "Anime source search deadline exceeded")]
+
+            fresh_began = time.monotonic()
+            episode_repo.search_episodes(
+                "Fresh",
+                {"Fresh": [("http://fresh.example", "fresh", None)]},
+            )
+            assert time.monotonic() - fresh_began < 0.5
+            assert episode_repo.get_episode_list("Fresh") == [1]
+        finally:
+            release.set()
+            assert finished.wait(timeout=1)
+
+        # Late work from the timed-out source must not mutate repository state.
+        time.sleep(0.05)
+        assert episode_repo.get_all_episode_sources("Blocked", 1) == [("http://u1.com", "fast")]
+
+    def test_search_episodes_cancellation_returns_promptly(self, episode_repo, monkeypatch):
+        """A cancellation event stops waiting and keeps the shared pool usable."""
+        monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+        started = Event()
+        release = Event()
+        finished = Event()
+        cancel_event = Event()
+
+        class SlowScraper:
+            name = "slow"
+
+            def search_episodes(self, anime: str, url: str, params):
+                started.set()
+                cancel_event.set()
+                try:
+                    release.wait(timeout=2)
+                    return [
+                        ScrapedEpisodes(titles=["Ep1"], urls=["http://slow.com"], source="slow")
+                    ]
+                finally:
+                    finished.set()
+
+        class FreshScraper:
+            name = "fresh"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [ScrapedEpisodes(titles=["Ep1"], urls=["http://fresh.com"], source="fresh")]
+
+        episode_repo.set_sources({"slow": SlowScraper(), "fresh": FreshScraper()})
+        try:
+            began = time.monotonic()
+            episode_repo.search_episodes(
+                "Cancelled",
+                {"Cancelled": [("http://slow.example", "slow", None)]},
+                cancel_event=cancel_event,
+            )
+            assert time.monotonic() - began < 1
+            assert started.wait(timeout=1)
+            assert episode_repo.get_episode_list("Cancelled") == []
+            assert episode_repo.get_last_search_failures("Cancelled") == []
+
+            fresh_began = time.monotonic()
+            episode_repo.search_episodes(
+                "Fresh",
+                {"Fresh": [("http://fresh.example", "fresh", None)]},
+            )
+            assert time.monotonic() - fresh_began < 0.5
+            assert episode_repo.get_episode_list("Fresh") == [1]
+        finally:
+            release.set()
+            assert finished.wait(timeout=1)
+
+        time.sleep(0.05)
+        assert episode_repo.get_episode_list("Cancelled") == []
+
+    def test_search_episodes_propagates_cooperative_deadline(self, episode_repo, monkeypatch):
+        """Workers see the active search deadline and stop cooperative waits."""
+        monkeypatch.setattr(settings.performance, "search_timeout_seconds", 0.05)
+        seen_deadlines = []
+
+        class DeadlineScraper:
+            name = "slow"
+
+            def search_episodes(self, anime: str, url: str, params):
+                seen_deadlines.append(current_search_deadline())
+                sleep_with_search_deadline(5)
+
+        episode_repo.set_sources({"slow": DeadlineScraper()})
+        began = time.monotonic()
+        episode_repo.search_episodes(
+            "Deadline",
+            {"Deadline": [("http://slow.example", "slow", None)]},
+        )
+        assert time.monotonic() - began < 1
+        assert seen_deadlines and seen_deadlines[0] is not None
+        assert episode_repo.get_episode_list("Deadline") == []
+        assert episode_repo.get_last_search_failures("Deadline")[0][0] == "slow"
+
+    def test_search_episodes_emits_partial_results_as_sources_finish(self, episode_repo):
+        """Partial callback receives progress snapshots while slower work runs."""
+        allow_slow = Event()
+        snapshots = []
+
+        class FastScraper:
+            name = "fast"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [
+                    ScrapedEpisodes(
+                        titles=["Ep1", "Ep2"],
+                        urls=["http://fast1.com", "http://fast2.com"],
+                        source="fast",
+                    )
+                ]
+
+        class SlowScraper:
+            name = "slow"
+
+            def search_episodes(self, anime: str, url: str, params):
+                assert allow_slow.wait(timeout=2)
+                return [ScrapedEpisodes(titles=["Ep1"], urls=["http://slow.com"], source="slow")]
+
+        def on_partial(metadata):
+            snapshots.append(metadata)
+            if metadata["completed_sources"] == ["fast"]:
+                allow_slow.set()
+
+        episode_repo.set_sources({"fast": FastScraper(), "slow": SlowScraper()})
+        episode_repo.search_episodes(
+            "Partial",
+            {
+                "Partial": [
+                    ("http://fast.example", "fast", None),
+                    ("http://slow.example", "slow", None),
+                ]
+            },
+            on_partial_results=on_partial,
+        )
+
+        assert len(snapshots) == 2
+        first = snapshots[0]
+        assert first["total_sources"] == 2
+        assert first["completed_sources"] == ["fast"]
+        assert first["pending_sources"] == ["slow"]
+        assert first["episode_count"] == 2
+        assert snapshots[-1]["completed_sources"] == ["fast", "slow"]
+        assert snapshots[-1]["pending_sources"] == []
+        assert episode_repo.get_all_episode_sources("Partial", 1) == [
+            ("http://fast1.com", "fast"),
+            ("http://slow.com", "slow"),
+        ]
+
+    def test_search_episodes_falls_back_to_comma_source_and_skips_invalid(self, episode_repo):
+        """Comma-separated sources use the first valid entry; unknown sources are pruned."""
+
+        class WorkingScraper:
+            name = "working"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [ScrapedEpisodes(titles=["Ep1"], urls=["http://ep1.com"], source="working")]
+
+        episode_repo.set_sources({"working": WorkingScraper()})
+        episode_repo.search_episodes(
+            "Fallback",
+            {
+                "Fallback": [
+                    ("http://missing.example", "missing, working", None),
+                    ("http://invalid.example", "unknown", None),
+                ]
+            },
+        )
+        assert episode_repo.get_all_episode_sources("Fallback", 1) == [
+            ("http://ep1.com", "working")
+        ]
 
     def test_get_episode_list_ignores_outlier_source(self, episode_repo):
         """Should drop absurdly long lists caused by scraper bugs."""

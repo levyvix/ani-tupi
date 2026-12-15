@@ -18,6 +18,7 @@ from services.repository import rep
 from utils.logging import get_logger
 
 from services.anime import search_incremental, search_queries
+from services.anime.episode_progress import episode_progress_callback
 from services.anime.search_incremental import (
     INCREMENTAL_SEARCH_MAX_RESULTS,
     incremental_search_anime,
@@ -215,9 +216,16 @@ def search_anime_flow(args):
                 "Não foi possível localizar fontes para '%s' após a seleção.",
                 selected_anime,
             )
-            rep.search_episodes(selected_anime)
+            rep.search_episodes(
+                selected_anime,
+                on_partial_results=episode_progress_callback,
+            )
         else:
-            rep.search_episodes(selected_anime, search_results=selected_search_results)
+            rep.search_episodes(
+                selected_anime,
+                search_results=selected_search_results,
+                on_partial_results=episode_progress_callback,
+            )
 
     # Handle season selection
     requested_season = None

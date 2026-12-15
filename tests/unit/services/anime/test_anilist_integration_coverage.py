@@ -12,7 +12,7 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 from models.download import AiringSourceBinding
 
@@ -980,7 +980,9 @@ class TestLoadEpisodeList:
             ("Anime", "https://anitube.example/anime", "anitube", {"cid": "anitube"}),
             ("Anime", "https://otaku.example/anime", "otakulogia", {"cid": "otaku"}),
         ]
-        rep.search_episodes.assert_called_once_with("Anime", source_filter=None, anilist_id=1)
+        rep.search_episodes.assert_called_once_with(
+            "Anime", source_filter=None, anilist_id=1, on_partial_results=ANY
+        )
 
     def test_saved_title_with_fallback_url(self, monkeypatch):
         mod = _mod_episode_loader()
@@ -1024,7 +1026,10 @@ class TestLoadEpisodeList:
             {"cid": "configured"},
         )
         rep.search_episodes.assert_called_once_with(
-            "Anime", source_filter="configured-source", anilist_id=42
+            "Anime",
+            source_filter="configured-source",
+            anilist_id=42,
+            on_partial_results=ANY,
         )
         rep.get_episode_list.assert_called_once_with("Anime", season=2)
 
