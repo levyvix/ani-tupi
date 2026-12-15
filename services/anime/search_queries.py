@@ -25,6 +25,8 @@ def contextual_incremental_search(
     reference_title: str | None = None,
     english_title: str | None = None,
     romaji_title: str | None = None,
+    on_partial_results=None,
+    cancel_event=None,
 ) -> ContextualSearchResults:
     """Run incremental scraper search and rank the final results by similarity.
 
@@ -32,10 +34,16 @@ def contextual_incremental_search(
     start with the first normalized word, gather base results from scrapers once,
     then narrow locally and rank the final list against a reference title.
     """
+    extra_kwargs = {}
+    if on_partial_results is not None:
+        extra_kwargs["on_partial_results"] = on_partial_results
+    if cancel_event is not None:
+        extra_kwargs["cancel_event"] = cancel_event
     search_state, titles_with_sources = incremental_search_anime(
         query,
         english_title=english_title,
         romaji_title=romaji_title,
+        **extra_kwargs,
     )
 
     ranking_title = reference_title or romaji_title or english_title or query

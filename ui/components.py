@@ -7,7 +7,7 @@ This module consolidates menu system and loading indicators:
 """
 
 import sys
-from contextlib import contextmanager
+from contextvars import ContextVar
 
 from rich.console import Console
 from rich.live import Live
@@ -353,7 +353,46 @@ def menu_navigate_episodes(
     return labels.index(selected)
 
 
-@contextmanager
+class LoadingIndicator:
+    """Context-managed Rich spinner that can be updated or stopped early."""
+
+    def __init__(self, msg: str = "Carregando..."):
+        self._live = Live(
+            Spinner("arc", text=msg),
+            console=console,
+            refresh_per_second=12.5,
+            transient=True,  # Spinner disappears after completion
+        )
+        self._stopped = False
+        self._token = None
+
+    def __enter__(self):
+        self._live.start()
+        self._token = _active_loading.set(self)
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        self.stop()
+        if self._token is not None:
+            _active_loading.reset(self._token)
+            self._token = None
+        return False
+
+    def update(self, msg: str) -> None:
+        if self._stopped:
+            return
+        self._live.update(Spinner("arc", text=msg))
+
+    def stop(self) -> None:
+        if self._stopped:
+            return
+        self._stopped = True
+        self._live.stop()
+
+
+_active_loading: ContextVar[LoadingIndicator | None] = ContextVar("active_loading", default=None)
+
+
 def loading(msg: str = "Carregando..."):
     """Context manager for displaying loading indicators during operations.
 
@@ -361,17 +400,26 @@ def loading(msg: str = "Carregando..."):
         msg: The message to display alongside the spinner
 
     Usage:
-        with loading("Buscando animes..."):
+        with loading("Buscando animes...") as progress:
+            progress.update("2/3 fontes responderam...")
             results = fetch_anime()
 
     """
-    with Live(
-        Spinner("arc", text=msg),
-        console=console,
-        refresh_per_second=12.5,
-        transient=True,  # Spinner disappears after completion
-    ):
-        yield
+    return LoadingIndicator(msg)
+
+
+def update_loading(msg: str) -> None:
+    """Update the active spinner message, if any."""
+    indicator = _active_loading.get()
+    if indicator is not None:
+        indicator.update(msg)
+
+
+def stop_loading() -> None:
+    """Stop the active spinner early, if any (e.g. before showing a menu)."""
+    indicator = _active_loading.get()
+    if indicator is not None:
+        indicator.stop()
 
 
 def render_section(title: str, lines: list[str], style: str = "menu.text") -> None:

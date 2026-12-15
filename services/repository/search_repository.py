@@ -3,9 +3,11 @@
 import time
 import threading
 from collections import defaultdict
+from collections.abc import Callable
 from os import cpu_count
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from typing import Any
 
 from models.config import settings
 from models.anime import SearchResults, AnimeSearchResult
@@ -38,6 +40,12 @@ logger = get_logger(__name__)
 # starts from one word by design.
 _PROGRESSIVE_SEARCH_MIN_WORDS = 1
 
+# Poll interval used only when callers provide a cancellation event so a user
+# selection can interrupt the wait before the search deadline is reached.
+_CANCEL_POLL_INTERVAL = 0.05
+
+PartialResultsCallback = Callable[[list[str], dict[str, Any]], None]
+
 
 @dataclass(frozen=True)
 class _SourceSearchOutcome:
@@ -54,6 +62,7 @@ class _SearchState:
     norm_titles: dict[str, str] = field(default_factory=dict)
     signatures: dict[tuple, str] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
+    cancelled_sources: list[str] = field(default_factory=list)
     populated: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -212,7 +221,12 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             return _SourceSearchOutcome([], time.monotonic(), error=exc)
 
     def _search_with_incremental_results(
-        self, query: str, verbose: bool = True, state: _SearchState | None = None
+        self,
+        query: str,
+        verbose: bool = True,
+        state: _SearchState | None = None,
+        on_partial_results: PartialResultsCallback | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[str]:
         """Search anime with incremental results respecting configured priority order."""
         state = state or self._visible_state
@@ -223,12 +237,45 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         executor = ThreadPoolExecutor(max_workers=min(len(self.sources), n_cpu))
         has_pending_sources = False
         timed_out_sources: list[str] = []
+        cancelled_sources: list[str] = []
+        completed_source_names: list[str] = []
         sources = self._sorted_sources(query)
         timeout = settings.performance.http_timeout * 6
         deadline = time.monotonic() + timeout
         budget = current_search_deadline()
         if budget is not None:
             deadline = min(deadline, budget)
+
+        def emit_partial_results() -> None:
+            if on_partial_results is None:
+                return
+            titles = list(state.anime_to_urls.keys())
+            snapshot = self._build_search_results(query, state)
+            pending_names = [
+                future_to_source[future] for future in future_to_source if future in pending
+            ]
+            metadata = {
+                "original_query": query,
+                "used_query": query,
+                "source": "scraper",
+                "total_sources": len(sources),
+                "completed_sources": list(completed_source_names),
+                "pending_sources": pending_names,
+                "timed_out_sources": list(dict.fromkeys(timed_out_sources)),
+                "cancelled_sources": list(dict.fromkeys(cancelled_sources)),
+                "result_count": len(titles),
+                "titles_with_sources": snapshot.get_anime_titles_with_sources(),
+                "search_results": snapshot,
+            }
+            try:
+                on_partial_results(titles, metadata)
+            except Exception as exc:
+                logger.warning(
+                    "Partial results callback failed for %r: %r",
+                    query,
+                    exc,
+                    exc_info=True,
+                )
 
         try:
             future_to_source = {
@@ -237,16 +284,29 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             }
             pending = set(future_to_source)
             completed = 0
+            processed: set = set()
             progress_milestones = sorted({1, max(2, len(sources) // 2), len(sources)})
+            cancelled = False
 
             while pending:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+
+                wait_timeout = remaining
+                if cancel_event is not None:
+                    wait_timeout = min(remaining, _CANCEL_POLL_INTERVAL)
                 done, pending = wait(
                     pending,
-                    timeout=max(0.0, deadline - time.monotonic()),
+                    timeout=wait_timeout,
                     return_when=FIRST_COMPLETED,
                 )
                 if not done:
-                    break
+                    continue
 
                 completed += len(done)
                 if verbose:
@@ -254,35 +314,50 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                         milestone = progress_milestones.pop(0)
                         logger.info(f"   ⏳ {milestone}/{len(sources)} fontes responderam...")
 
+                for future, source in future_to_source.items():
+                    if future not in done or future in processed:
+                        continue
+                    processed.add(future)
+                    outcome = future.result()
+                    if outcome.completed_at >= deadline or isinstance(
+                        outcome.error, SearchDeadlineExceeded
+                    ):
+                        timed_out_sources.append(source)
+                        continue
+                    if outcome.error is not None:
+                        record_source_failure(source)
+                        continue
+
+                    for anime in outcome.results:
+                        self._add_anime_to_state(
+                            state, anime.title, anime.url, anime.source, anime.params
+                        )
+                    completed_source_names.append(source)
+
+                emit_partial_results()
+
             not_done = pending
             done = set(future_to_source) - not_done
             if not_done:
                 has_pending_sources = True
-                timed_out_sources.extend(future_to_source[future] for future in not_done)
-                if verbose:
-                    logger.info(f"   ⏱️  Prazo atingido; usando respostas de {len(done)} fonte(s)")
+                if cancelled:
+                    cancelled_sources.extend(future_to_source[future] for future in not_done)
+                    if verbose:
+                        logger.info(
+                            f"   ⏹️  Busca interrompida; usando respostas de {len(done)} fonte(s)"
+                        )
+                else:
+                    timed_out_sources.extend(future_to_source[future] for future in not_done)
+                    if verbose:
+                        logger.info(
+                            f"   ⏱️  Prazo atingido; usando respostas de {len(done)} fonte(s)"
+                        )
                 for future in not_done:
                     future.cancel()
 
-            for future, source in future_to_source.items():
-                if future not in done:
-                    continue
-                outcome = future.result()
-                if outcome.completed_at >= deadline or isinstance(
-                    outcome.error, SearchDeadlineExceeded
-                ):
-                    timed_out_sources.append(source)
-                    continue
-                if outcome.error is not None:
-                    record_source_failure(source)
-                    continue
-
-                for anime in outcome.results:
-                    self._add_anime_to_state(
-                        state, anime.title, anime.url, anime.source, anime.params
-                    )
-
             timed_out_sources = list(dict.fromkeys(timed_out_sources))
+            cancelled_sources = list(dict.fromkeys(cancelled_sources))
+            state.cancelled_sources = cancelled_sources
             if timed_out_sources:
                 for source in timed_out_sources:
                     record_source_failure(source)
@@ -394,7 +469,13 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         return None
 
     @within_search_budget
-    def search_anime(self, query: str, verbose: bool = True) -> SearchResults:
+    def search_anime(
+        self,
+        query: str,
+        verbose: bool = True,
+        on_partial_results: PartialResultsCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> SearchResults:
         """Search for anime across all registered sources.
 
         Uses progressive search: starts with full query, decreases words if no results.
@@ -430,6 +511,7 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 "cache_age_seconds": 0,
                 "scraper_sources": [],
                 "timed_out_sources": [],
+                "cancelled_sources": [],
                 "cache_check_time_ms": cache_check_ms,
                 "scraper_execution_time_ms": 0,
                 "total_execution_time_ms": total_ms,
@@ -453,9 +535,18 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             last_used_query = partial_query
             last_used_words = num_words
             attempt_state = _SearchState()
-            timed_out_sources = self._search_with_incremental_results(
-                partial_query, verbose=verbose, state=attempt_state
-            )
+            if on_partial_results is None and cancel_event is None:
+                timed_out_sources = self._search_with_incremental_results(
+                    partial_query, verbose=verbose, state=attempt_state
+                )
+            else:
+                timed_out_sources = self._search_with_incremental_results(
+                    partial_query,
+                    verbose=verbose,
+                    state=attempt_state,
+                    on_partial_results=on_partial_results,
+                    cancel_event=cancel_event,
+                )
             state = attempt_state
 
             if len(state.anime_to_urls) > 0:
@@ -468,6 +559,8 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 logger.info(
                     f"ℹ️  0 resultados com '{partial_query}' ({num_words} palavras) → tentando com menos..."
                 )
+            if cancel_event is not None and cancel_event.is_set():
+                break
 
         if state.anime_to_urls:
             self._save_cache(query, verbose, state)
@@ -483,6 +576,7 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             "cache_age_seconds": None,
             "scraper_sources": self._collect_scraper_sources(state),
             "timed_out_sources": timed_out_sources,
+            "cancelled_sources": list(state.cancelled_sources),
             "cache_check_time_ms": cache_check_ms,
             "scraper_execution_time_ms": int((time.time() - scraper_start) * 1000),
             "total_execution_time_ms": int((time.time() - search_start) * 1000),
@@ -494,7 +588,12 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
 
     @within_search_budget
     def search_anime_with_word_limit(
-        self, query: str, word_limit: int, verbose: bool = True
+        self,
+        query: str,
+        word_limit: int,
+        verbose: bool = True,
+        on_partial_results: PartialResultsCallback | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> SearchResults:
         """Search anime using only the first `word_limit` words of query.
 
@@ -521,8 +620,18 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             "min_words": min_words,
         }
 
-        timed_out_sources = self._search_with_incremental_results(limited_query, verbose, state)
+        if on_partial_results is None and cancel_event is None:
+            timed_out_sources = self._search_with_incremental_results(limited_query, verbose, state)
+        else:
+            timed_out_sources = self._search_with_incremental_results(
+                limited_query,
+                verbose,
+                state,
+                on_partial_results=on_partial_results,
+                cancel_event=cancel_event,
+            )
         state.metadata["timed_out_sources"] = timed_out_sources
+        state.metadata["cancelled_sources"] = list(state.cancelled_sources)
         # A search ran (correct ordering) even if it found nothing.
         state.populated = True
         result = self._build_search_results(query, state)
