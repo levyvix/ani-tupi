@@ -143,6 +143,41 @@ class TestAnRollSearchAnimeAndPlayer:
             "https://anroll.cc/episodios/one-piece-episodio-2/",
         ]
 
+    @patch("scrapers.plugins.anroll.http_get_with_retry")
+    def test_search_episodes_keeps_only_requested_season_links(self, mock_get):
+        mock_get.return_value = _html_response(
+            """
+            <div class="episodios grid">
+              <article class="item se episodes">
+                <a href="/episodios/jujutsu-kaisen-dublado-episodio-1/">Episódio 1</a>
+              </article>
+              <article class="item se episodes">
+                <a href="/episodios/jujutsu-kaisen-dublado-episodio-24/">Episódio 24</a>
+              </article>
+              <article class="item se episodes">
+                <a href="/episodios/jujutsu-kaisen-2-dublado-episodio-1/">Episódio 1</a>
+              </article>
+              <article class="item se episodes">
+                <a href="/episodios/jujutsu-kaisen-3-dublado-episodio-1/">Episódio 1</a>
+              </article>
+              <article class="item se episodes">
+                <a href="/episodios/jujutsu-kaisen-3-dublado-episodio-2/">Episódio 2</a>
+              </article>
+            </div>
+            """
+        )
+        batches = self.scraper.search_episodes(
+            "Jujutsu Kaisen 3 Dublado",
+            "https://anroll.cc/animes/jujutsu-kaisen-3-dublado/",
+            None,
+        )
+        assert len(batches) == 1
+        assert batches[0].titles == ["Episódio 1", "Episódio 2"]
+        assert batches[0].urls == [
+            "https://anroll.cc/episodios/jujutsu-kaisen-3-dublado-episodio-1/",
+            "https://anroll.cc/episodios/jujutsu-kaisen-3-dublado-episodio-2/",
+        ]
+
     @patch("scrapers.plugins.anroll.resolve_blogger_token")
     @patch("scrapers.plugins.anroll.store_player_source")
     @patch("scrapers.plugins.anroll.http_get_with_retry")
