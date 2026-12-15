@@ -24,6 +24,7 @@ from tqdm import tqdm
 from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
 from services.anime.airing_downloads import AiringDownloadsService, is_caught_up, unwatched_range
+from services.anime.airing_notifications import AiringDownloadNotifier, DownloadNotice
 from services.anime.airing_sources import EffectiveAiringSource
 from services.anime.download_catalog import DownloadCatalog
 from services.repository import rep
@@ -66,12 +67,14 @@ class AiringDownloadScheduler:
         log_path: Path | None = None,
         show_progress: bool | None = None,
         ensure_sources: Callable[[], None] | None = None,
+        notifier: Any | None = None,
     ) -> None:
         self._init_lock = Lock()
         self._ensure_sources = ensure_sources
         self.client = client or anilist_client
         self.repository = repository or rep
         self.download_service = download_service
+        self.notifier = notifier
         if binding_resolver is None:
             try:
                 from services.anime.airing_sources import AiringSourceStore
@@ -112,6 +115,7 @@ class AiringDownloadScheduler:
 
         try:
             result = self._run_locked(started_at)
+            self._notify_downloads(result)
             try:
                 self._write_state(result)
             except Exception as exc:
@@ -399,6 +403,7 @@ class AiringDownloadScheduler:
             return {"status": "skipped", "reason": "no_available_episodes", "skipped": 1}
 
         successful = failed = skipped = 0
+        downloaded_episodes: list[int] = []
         for episode_number in sorted(set(candidates)):
             episode_done = False
             for _attempt in range(self.settings.max_attempts):
@@ -424,19 +429,24 @@ class AiringDownloadScheduler:
                     if attempt_successful or attempt_skipped:
                         successful += attempt_successful
                         skipped += attempt_skipped
+                        if attempt_successful:
+                            downloaded_episodes.append(episode_number)
                         episode_done = True
                         break
                 if episode_done:
                     break
             if not episode_done:
                 failed += 1
-        return {
+        record = {
             "status": "failed" if failed else "completed",
             "successful": successful,
             "failed": failed,
             "skipped": skipped,
             "reason": "download_failed" if failed else "downloaded_or_current",
         }
+        if downloaded_episodes:
+            record["downloaded"] = sorted(set(downloaded_episodes))
+        return record
 
     def _load_sources(self) -> None:
         with self._init_lock:
@@ -488,6 +498,7 @@ class AiringDownloadScheduler:
 
         selected_binding = selection.source.binding
         successful = failed = skipped = 0
+        downloaded_episodes: list[int] = []
         for candidates in selection.candidates_by_episode.values():
             for source_candidate, player_url in self._player_attempts(candidates):
                 candidate_binding = _binding_for_source(selected_binding, source_candidate.source)
@@ -519,10 +530,12 @@ class AiringDownloadScheduler:
                 if attempt_successful or attempt_skipped:
                     successful += attempt_successful
                     skipped += attempt_skipped
+                    if attempt_successful:
+                        downloaded_episodes.append(source_candidate.episode_number)
                     break
             else:
                 failed += 1
-        return {
+        record = {
             "status": "failed" if failed else "completed",
             "successful": successful,
             "failed": failed,
@@ -530,6 +543,9 @@ class AiringDownloadScheduler:
             "missing_episodes": missing,
             "reason": "download_failed" if failed else "downloaded_or_current",
         }
+        if downloaded_episodes:
+            record["downloaded"] = sorted(set(downloaded_episodes))
+        return record
 
     def _player_attempts(self, candidates: tuple) -> Iterator[tuple[Any, str]]:
         """Resolve each source just before its first attempt, preserving rank order."""
@@ -567,6 +583,48 @@ class AiringDownloadScheduler:
         finally:
             if os.path.exists(raw_path):
                 os.unlink(raw_path)
+
+    def _notify_downloads(self, result: CycleResult) -> None:
+        if not self.settings.notify_on_download or result.active:
+            return
+        notices = []
+        for item in result.animes:
+            count = int(item.get("successful", 0) or 0)
+            if count <= 0:
+                continue
+            raw_episodes = item.get("downloaded", [])
+            episodes = (
+                tuple(
+                    sorted(
+                        {
+                            int(number)
+                            for number in raw_episodes
+                            if isinstance(number, int) and number > 0
+                        }
+                    )
+                )
+                if isinstance(raw_episodes, list)
+                else ()
+            )
+            notices.append(
+                DownloadNotice(
+                    title=str(item.get("title") or item.get("anilist_id") or "Anime"),
+                    episodes=episodes,
+                    count=count,
+                )
+            )
+        if not notices:
+            return
+        if self.notifier is None:
+            self.notifier = AiringDownloadNotifier()
+        try:
+            self.notifier.notify(notices)
+        except Exception as exc:
+            logger.warning(
+                "Failed to send airing download notification: %r",
+                exc,
+                exc_info=True,
+            )
 
     def _append_log(self, message: str) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)

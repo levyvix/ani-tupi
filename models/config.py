@@ -534,6 +534,11 @@ class AiringDownloadsSettings(BaseModel):
         description="Intervalo do monitor em minutos; deve dividir uma hora sem resto",
     )
 
+    notify_on_download: bool = Field(
+        True,
+        description="Enviar notificação desktop quando o monitor baixar episódios",
+    )
+
     @field_validator("poll_interval_minutes")
     @classmethod
     def validate_poll_interval(cls, value: int) -> int:
