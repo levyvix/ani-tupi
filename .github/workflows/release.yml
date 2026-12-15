@@ -18,7 +18,7 @@ jobs:
     if: ${{ github.event.workflow_run.conclusion == 'success' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0  # Full git history for commit analysis
           # GITHUB_TOKEN não pode dar push direto no master protegido (GH006);
@@ -173,7 +173,7 @@ jobs:
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
       - name: Checkout homebrew tap
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: levyvix/homebrew-ani-tupi
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

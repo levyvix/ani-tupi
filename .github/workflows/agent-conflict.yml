@@ -125,7 +125,7 @@ jobs:
 
       - name: Checkout do branch do PR
         if: steps.check.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.check.outputs.head }}
           fetch-depth: 0

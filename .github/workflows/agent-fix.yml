@@ -41,7 +41,7 @@ jobs:
           private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
 
       - name: Checkout do branch do PR
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           token: ${{ steps.app.outputs.token }}
@@ -215,7 +215,7 @@ jobs:
 
       - name: Checkout do branch do PR
         if: steps.gate.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           token: ${{ steps.app.outputs.token }}

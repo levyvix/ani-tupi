@@ -41,7 +41,7 @@ jobs:
           private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ steps.app.outputs.token }}
           fetch-depth: 0
