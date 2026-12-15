@@ -553,6 +553,41 @@ class TestAniListTitleResolver:
             result = resolver.resolve("naruto")
         assert result is None
 
+    def test_timeout_returns_without_waiting_for_blocked_call(self, monkeypatch):
+        """A blocked provider call must not delay resolve past the configured timeout."""
+        import threading
+        import time
+
+        from services.anime.title_resolution import AniListTitleResolver
+
+        release = threading.Event()
+        started = threading.Event()
+
+        def blocked_search(query):
+            started.set()
+            release.wait(timeout=5)
+            return []
+
+        monkeypatch.setattr(
+            "services.anime.title_resolution.settings.search.title_resolution_timeout_seconds",
+            0.05,
+        )
+        resolver = AniListTitleResolver()
+        begin = time.monotonic()
+        try:
+            with patch(
+                "services.anime.title_resolution.anilist_client.search_anime",
+                side_effect=blocked_search,
+            ):
+                result = resolver.resolve("naruto")
+        finally:
+            release.set()
+
+        elapsed = time.monotonic() - begin
+        assert started.is_set()
+        assert result is None
+        assert elapsed < 0.5
+
     def test_empty_results_returns_none(self):
         from services.anime.title_resolution import AniListTitleResolver
 
