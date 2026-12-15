@@ -3,8 +3,7 @@
 import time
 import threading
 from collections import defaultdict
-from os import cpu_count
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 
 from models.config import settings
@@ -16,6 +15,7 @@ from scrapers.core.search_deadline import (
 )
 from services.repository.search_budget import budget_exhausted, within_search_budget
 from services.repository.source_priority import order_sources, record_source_failure
+from services.shared_executors import SCRAPER_POOL, get_shared_executor
 from utils.title_normalization import (
     dedup_signature,
     normalize_search_cache_key,
@@ -219,9 +219,7 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         if verbose:
             logger.info(f"🔎 Buscando '{query}' em {len(self.sources)} fonte(s)...")
 
-        n_cpu = cpu_count() or 10
-        executor = ThreadPoolExecutor(max_workers=min(len(self.sources), n_cpu))
-        has_pending_sources = False
+        executor = get_shared_executor(SCRAPER_POOL)
         timed_out_sources: list[str] = []
         sources = self._sorted_sources(query)
         timeout = settings.performance.http_timeout * 6
@@ -230,12 +228,12 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         if budget is not None:
             deadline = min(deadline, budget)
 
+        future_to_source = {
+            executor.submit(self._search_source, plugin, query, deadline): name
+            for name, plugin in sources
+        }
+        pending = set(future_to_source)
         try:
-            future_to_source = {
-                executor.submit(self._search_source, plugin, query, deadline): name
-                for name, plugin in sources
-            }
-            pending = set(future_to_source)
             completed = 0
             progress_milestones = sorted({1, max(2, len(sources) // 2), len(sources)})
 
@@ -257,7 +255,6 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             not_done = pending
             done = set(future_to_source) - not_done
             if not_done:
-                has_pending_sources = True
                 timed_out_sources.extend(future_to_source[future] for future in not_done)
                 if verbose:
                     logger.info(f"   ⏱️  Prazo atingido; usando respostas de {len(done)} fonte(s)")
@@ -296,7 +293,10 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 if total > 1 and count > 0:
                     logger.info(f"✓ {count} resultado(s) de {total} fonte(s)")
         finally:
-            executor.shutdown(wait=not has_pending_sources, cancel_futures=has_pending_sources)
+            # The pool is process-wide; discard only this call's unfinished work.
+            for future in future_to_source:
+                if not future.done():
+                    future.cancel()
 
         return timed_out_sources
 
