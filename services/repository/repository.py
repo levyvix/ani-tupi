@@ -236,6 +236,9 @@ class Repository:
         source_filter: str | None = None,
         search_results: SearchResults | None = None,
         anilist_id: int | None = None,
+        *,
+        on_partial_results=None,
+        cancel_event=None,
     ) -> None:
         """Search for episodes using one search snapshot or the legacy view."""
         source_entries = (
@@ -247,6 +250,8 @@ class Repository:
             source_filter,
             source_entries,
             anilist_id,
+            on_partial_results=on_partial_results,
+            cancel_event=cancel_event,
         )
 
     # Playback Methods
