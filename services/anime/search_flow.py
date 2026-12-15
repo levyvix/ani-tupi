@@ -118,7 +118,6 @@ class _OfficialSearchLauncher:
         self._lock = Lock()
         self._closed = False
         self.future: Future | None = None
-        self.official_title: str | None = None
         self.submit_error: BaseException | None = None
 
     def attach(self, resolution_future: Future) -> None:
@@ -144,7 +143,6 @@ class _OfficialSearchLauncher:
             if self._closed or official_title is None:
                 return None
             if self.future is None:
-                self.official_title = official_title
                 self.submit_error = None
                 try:
                     self.future = search_queries.submit_contextual_search(
@@ -238,75 +236,70 @@ def search_anime_flow(args):
         partial_chooser = PartialSearchChooser(query=query, ui=ui_bridge)
         official_launcher = _OfficialSearchLauncher(query)
         official_launcher.attach(resolution_future)
-        # The user-query scraper fan-out overlaps with both background title
-        # resolution and, as soon as it resolves, the official-title search.
-        user_results = search_queries.contextual_incremental_search(
-            query,
-            reference_title=query,
-            on_partial_results=partial_chooser.on_partial_results,
-            cancel_event=partial_chooser.cancel_event,
-        )
-        remember_attempt(query, user_results)
-        if partial_chooser.selection is not None:
-            official_launcher.close()
-            selection = partial_chooser.selection
-            if selection.was_cancelled:
-                return None, None, None
-            if selection.found:
-                selected_anime = selection.selected_anime
-                source = selection.source
-                selected_search_results = selection.search_results
-                if selection.search_query_used:
-                    search_query_used = selection.search_query_used
-        else:
-            resolution = _await_title_resolution(resolution_future, resolution_started_at)
-            if resolution is None:
-                official_launcher.close()
-            if resolution:
-                fallback_resolution = resolution
-                official_title = _distinct_official_title(resolution, query)
-                if official_title:
-                    logger.info(f"💡 Nome oficial/romaji encontrado: {official_title}")
-                    official_future = official_launcher.start_for_resolution(resolution)
-                    if official_future is None and official_launcher.submit_error is not None:
-                        raise official_launcher.submit_error
-                    if official_future is not None:
-                        try:
-                            official_results = official_future.result()
-                        except BaseException:
-                            cancel_shared_futures(DUAL_POOL, (official_future,))
-                            raise
-                        remember_attempt(official_title, official_results)
-                        dual_results = DualSearchResults(
-                            user_query=query,
-                            user_results=user_results,
-                            official_query=official_title,
-                            official_results=official_results,
-                        )
-                        selection = search_incremental._select_from_dual_search_results(
-                            dual_results
-                        )
-                        if selection.was_cancelled:
-                            return None, None, None
-                        if selection.found:
-                            selected_anime = selection.selected_anime
-                            source = selection.source
-                            selected_search_results = selection.search_results
-                            if selection.search_query_used:
-                                search_query_used = selection.search_query_used
-
-            if not selected_anime:
-                search_result = search_incremental._select_from_manual_search_results(
-                    user_results, query, args
-                )
-                if search_result.was_cancelled:
+        try:
+            # The user-query scraper fan-out overlaps with both background title
+            # resolution and, as soon as it resolves, the official-title search.
+            user_results = search_queries.contextual_incremental_search(
+                query,
+                reference_title=query,
+                on_partial_results=partial_chooser.on_partial_results,
+                cancel_event=partial_chooser.cancel_event,
+            )
+            remember_attempt(query, user_results)
+            if partial_chooser.selection is not None:
+                selection = partial_chooser.selection
+                if selection.was_cancelled:
                     return None, None, None
-                if search_result.found:
-                    selected_anime = search_result.selected_anime
-                    source = search_result.source
-                    selected_search_results = search_result.search_results
-                    if search_result.search_query_used:
-                        search_query_used = search_result.search_query_used
+                if selection.found:
+                    selected_anime = selection.selected_anime
+                    source = selection.source
+                    selected_search_results = selection.search_results
+                    if selection.search_query_used:
+                        search_query_used = selection.search_query_used
+            else:
+                resolution = _await_title_resolution(resolution_future, resolution_started_at)
+                if resolution:
+                    fallback_resolution = resolution
+                    official_title = _distinct_official_title(resolution, query)
+                    if official_title:
+                        logger.info(f"💡 Nome oficial/romaji encontrado: {official_title}")
+                        official_future = official_launcher.start_for_resolution(resolution)
+                        if official_future is None and official_launcher.submit_error is not None:
+                            raise official_launcher.submit_error
+                        if official_future is not None:
+                            dual_results = search_queries.collect_dual_contextual_results(
+                                query,
+                                official_title,
+                                user_results=user_results,
+                                official_future=official_future,
+                            )
+                            remember_attempt(official_title, dual_results.official_results)
+                            selection = search_incremental._select_from_dual_search_results(
+                                dual_results
+                            )
+                            if selection.was_cancelled:
+                                return None, None, None
+                            if selection.found:
+                                selected_anime = selection.selected_anime
+                                source = selection.source
+                                selected_search_results = selection.search_results
+                                if selection.search_query_used:
+                                    search_query_used = selection.search_query_used
+
+                if not selected_anime:
+                    search_result = search_incremental._select_from_manual_search_results(
+                        user_results, query, args
+                    )
+                    if search_result.was_cancelled:
+                        return None, None, None
+                    if search_result.found:
+                        selected_anime = search_result.selected_anime
+                        source = search_result.source
+                        selected_search_results = search_result.search_results
+                        if search_result.search_query_used:
+                            search_query_used = search_result.search_query_used
+        finally:
+            official_launcher.close()
 
     if not selected_anime:
         search_candidates = search_queries._build_search_query_candidates(

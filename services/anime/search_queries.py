@@ -1,8 +1,6 @@
 """Contextual, dual and fallback query helpers for anime search."""
 
 from concurrent.futures import Future
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 from models.config import settings
 from services.anime.search_result_models import (
@@ -17,27 +15,13 @@ from utils.logging import get_logger
 from services.anime.search_incremental import incremental_search_anime
 
 __all__ = [
+    "collect_dual_contextual_results",
     "contextual_incremental_search",
-    "reuse_user_search_results",
     "run_dual_contextual_search",
     "submit_contextual_search",
 ]
 
 logger = get_logger(__name__)
-
-_prefetched_user_results: ContextVar[ContextualSearchResults | None] = ContextVar(
-    "anime_search_prefetched_user_results", default=None
-)
-
-
-@contextmanager
-def reuse_user_search_results(user_results: ContextualSearchResults):
-    """Make an already-completed user-query search available to dual search."""
-    token = _prefetched_user_results.set(user_results)
-    try:
-        yield
-    finally:
-        _prefetched_user_results.reset(token)
 
 
 def contextual_incremental_search(
@@ -125,44 +109,42 @@ def _find_anime_search_results(selected_anime: str, *fallback_queries: str) -> S
     return None
 
 
-def run_dual_contextual_search(user_query: str, official_query: str) -> DualSearchResults:
-    """Run user query and official-title query in parallel worker threads.
+def collect_dual_contextual_results(
+    user_query: str,
+    official_query: str,
+    *,
+    official_future: Future[ContextualSearchResults],
+    user_future: Future[ContextualSearchResults] | None = None,
+    user_results: ContextualSearchResults | None = None,
+) -> DualSearchResults:
+    """Wait for submitted dual-search futures and combine their results.
 
-    Both searches run in this process but stay independent: every
-    ``search_anime`` call builds and publishes its own ``_SearchState`` and
-    returns an immutable ``SearchResults`` snapshot. Running them in threads
-    avoids spawning processes, reloading plugins, and re-searching to rebuild
-    repository state in the main process.
-
-    When the caller already ran the user-query search concurrently with title
-    resolution, it sets ``reuse_user_search_results(user_results)`` around this
-    call. Only the official-title search is then submitted, avoiding a duplicate
-    scraper fan-out.
+    Callers provide either a pending user future or an already-completed user
+    result, plus the official-title future. On any failure both futures are
+    cancelled/isolated through the shared DUAL_POOL before re-raising.
     """
+    if (user_future is None) == (user_results is None):
+        raise ValueError("provide exactly one of user_future or user_results")
+
     from concurrent.futures import FIRST_EXCEPTION, wait
 
     from services.shared_executors import DUAL_POOL, cancel_shared_futures
 
-    prefetched_user_results = _prefetched_user_results.get()
-    user_future = None
-    if prefetched_user_results is None:
-        user_future = submit_contextual_search(user_query, user_query)
-    try:
-        official_future = submit_contextual_search(official_query, official_query)
-    except BaseException:
-        if user_future is not None:
-            cancel_shared_futures(DUAL_POOL, (user_future,))
-        raise
-
-    futures = (official_future,) if user_future is None else (user_future, official_future)
+    futures: tuple[Future[ContextualSearchResults], ...]
+    if user_future is not None:
+        futures = (user_future, official_future)
+    else:
+        futures = (official_future,)
     # Wait for all submitted work to settle (or for the first failure). This
     # ensures a failure in one future never leaves another result unretrieved.
     wait(futures, return_when=FIRST_EXCEPTION)
     try:
-        resolved_user_results = (
-            user_future.result() if user_future is not None else prefetched_user_results
-        )
-        official_results = official_future.result()
+        if user_future is not None:
+            resolved_user_results = user_future.result()
+        else:
+            assert user_results is not None
+            resolved_user_results = user_results
+        resolved_official_results = official_future.result()
     except BaseException:
         # Cancel anything still pending and retire the shared pool if a sibling
         # worker is still running, so late work cannot block the next search.
@@ -173,7 +155,33 @@ def run_dual_contextual_search(user_query: str, official_query: str) -> DualSear
         user_query=user_query,
         user_results=resolved_user_results,
         official_query=official_query,
-        official_results=official_results,
+        official_results=resolved_official_results,
+    )
+
+
+def run_dual_contextual_search(user_query: str, official_query: str) -> DualSearchResults:
+    """Run user query and official-title query in parallel worker threads.
+
+    Both searches run in this process but stay independent: every
+    ``search_anime`` call builds and publishes its own ``_SearchState`` and
+    returns an immutable ``SearchResults`` snapshot. Running them in threads
+    avoids spawning processes, reloading plugins, and re-searching to rebuild
+    repository state in the main process.
+    """
+    from services.shared_executors import DUAL_POOL, cancel_shared_futures
+
+    user_future = submit_contextual_search(user_query, user_query)
+    try:
+        official_future = submit_contextual_search(official_query, official_query)
+    except BaseException:
+        cancel_shared_futures(DUAL_POOL, (user_future,))
+        raise
+
+    return collect_dual_contextual_results(
+        user_query,
+        official_query,
+        user_future=user_future,
+        official_future=official_future,
     )
 
 

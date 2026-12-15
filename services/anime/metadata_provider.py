@@ -107,15 +107,20 @@ class TenraiMetadataProvider:
             )
             return [], True
 
+        if not isinstance(data, dict):
+            logger.warning("Tenrai API returned a non-object payload for '%s'", query)
+            return [], True
         raw_items = data.get("data")
-        if raw_items is None:
+        if not isinstance(raw_items, list):
             logger.warning(f"Tenrai API resposta inesperada. Keys: {list(data.keys())}")
             return [], True
         results: list[AnimeMetadataEntry] = []
+        invalid_items = False
         for item in raw_items:
             try:
                 results.append(AnimeMetadataEntry.model_validate(item))
             except (ValidationError, TypeError, ValueError) as exc:
+                invalid_items = True
                 logger.warning(
                     "Skipping invalid Tenrai metadata item for '%s': %r",
                     query,
@@ -123,7 +128,7 @@ class TenraiMetadataProvider:
                     exc_info=True,
                 )
                 continue
-        return results, False
+        return results, invalid_items
 
 
 _provider: AnimeMetadataProvider = TenraiMetadataProvider()

@@ -1410,3 +1410,139 @@ def test_search_anime_flow_partial_selection_cancels_running_official_search():
 
     assert result == ("Fast anime", 0, "animefire")
     assert official_finished.wait(timeout=2)
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_search_anime_flow_user_search_failure_closes_submitted_official_search(error_type):
+    """An exception during user search must cancel/isolate an already-started official search."""
+    from services import shared_executors
+
+    official_started = threading.Event()
+    official_release = threading.Event()
+    official_finished = threading.Event()
+    resolution = AnimeTitleResolution(
+        original_query="my hero",
+        resolved_title="Boku no Hero Academia",
+        provider="anilist",
+        confidence=94,
+        aliases=("Boku no Hero Academia",),
+    )
+    official_snapshot = _search_snapshot("boku no", "Boku no Hero Academia")
+
+    def fake_contextual(
+        query,
+        reference_title=None,
+        english_title=None,
+        romaji_title=None,
+        on_partial_results=None,
+        cancel_event=None,
+    ):
+        if query == "my hero":
+            assert official_started.wait(timeout=2)
+            raise error_type("user search failed")
+        official_started.set()
+        try:
+            official_release.wait(timeout=2)
+            return ContextualSearchResults(
+                state=make_state(
+                    ["Boku no Hero Academia [animefire]"], query="boku no", word_count=2
+                ),
+                titles_with_sources=["Boku no Hero Academia [animefire]"],
+                used_query="boku no",
+                search_results=official_snapshot,
+            )
+        finally:
+            official_finished.set()
+
+    mock_rep = Mock()
+    old_pool = shared_executors.get_shared_executor(shared_executors.DUAL_POOL)
+    try:
+        with (
+            patch(
+                "services.anime.search_queries._resolve_search_query",
+                return_value=resolution,
+            ),
+            patch(
+                "services.anime.search_queries.contextual_incremental_search",
+                side_effect=fake_contextual,
+            ),
+            patch("services.anilist.anilist_service.get_scraper_cache", return_value=None),
+            patch("services.anime.search_flow.ui_bridge.loading", nullcontext),
+            patch("services.anime.search_flow.rep", mock_rep),
+            patch("services.anime.search_queries.rep", mock_rep),
+        ):
+            with pytest.raises(error_type):
+                search_anime_flow(build_args("my hero"))
+
+        # The blocked official worker was abandoned on the old executor, so the
+        # shared pool was retired and a fresh call runs without waiting for it.
+        assert shared_executors.get_shared_executor(shared_executors.DUAL_POOL) is not old_pool
+        assert (
+            shared_executors.submit_shared(shared_executors.DUAL_POOL, lambda: "fresh").result(
+                timeout=1
+            )
+            == "fresh"
+        )
+    finally:
+        official_release.set()
+    assert official_finished.wait(timeout=2)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {"unexpected": []},
+        {"Page": {"media": "not-a-list"}},
+        {"Page": {"media": [{"id": "not-an-int", "title": {}}]}},
+    ],
+    ids=["none_data", "missing_page", "media_not_list", "invalid_media_item"],
+)
+def test_anime_title_resolver_does_not_negative_cache_malformed_anilist_payload(payload):
+    """Malformed AniList payloads are transient failures, not confirmed misses."""
+    from services.anime.title_resolution import AniListTitleResolver
+
+    cache = _RecordingCache()
+    resolver = AnimeTitleResolver(providers=[AniListTitleResolver()], cache=cache)
+    with patch("services.anime.title_resolution.anilist_client._query", return_value=payload):
+        assert resolver.resolve("unknown title") is None
+    assert cache.data == {}
+
+
+def test_anime_title_resolver_negative_caches_confirmed_anilist_empty_page():
+    """A clean AniList page with no media is a confirmed miss and may be cached."""
+    from services.anime.title_resolution import AniListTitleResolver
+
+    cache = _RecordingCache()
+    resolver = AnimeTitleResolver(providers=[AniListTitleResolver()], cache=cache)
+    with patch(
+        "services.anime.title_resolution.anilist_client._query",
+        return_value={"Page": {"media": []}},
+    ):
+        assert resolver.resolve("unknown title") is None
+    assert cache.data
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["not", "an", "object"],
+        {"data": "not-a-list"},
+        {"data": [{"mal_id": "not-an-int"}]},
+    ],
+    ids=["non_object", "data_not_list", "invalid_item"],
+)
+def test_anime_title_resolver_does_not_negative_cache_malformed_tenrai_payload(payload):
+    """Malformed/invalid Tenrai payloads are transient failures, not confirmed misses."""
+    from services.anime.title_resolution import TenraiTitleResolver
+
+    response = Mock()
+    response.json.return_value = payload
+    cache = _RecordingCache()
+    resolver = AnimeTitleResolver(providers=[TenraiTitleResolver()], cache=cache)
+    with patch(
+        "services.anime.metadata_provider.http_get_with_retry",
+        return_value=response,
+    ):
+        assert resolver.resolve("unknown title") is None
+    assert cache.data == {}

@@ -14,6 +14,10 @@ from thefuzz import fuzz
 
 from models.config import settings
 from models.models import AniListAnime, AnimeTitleResolution, AnimeMetadataEntry
+from services.anilist.anime_catalog_operations import (
+    consume_anilist_search_status,
+    reset_anilist_search_status,
+)
 from services.anilist.client import anilist_client
 from services.anime.metadata_provider import (
     consume_last_search_status,
@@ -124,6 +128,17 @@ def _transient_failure() -> ProviderResolutionResult:
     return ProviderResolutionResult(ProviderResolutionStatus.TRANSIENT_ERROR)
 
 
+def _search_anilist_with_status(query: str) -> tuple[list[AniListAnime], bool]:
+    """Run AniList search and report whether parsing failed transiently."""
+    reset_anilist_search_status()
+    try:
+        results = anilist_client.search_anime(query)
+    except BaseException:
+        consume_anilist_search_status()
+        raise
+    return results, bool(consume_anilist_search_status())
+
+
 @dataclass(frozen=True)
 class AniListTitleResolver:
     """Resolve titles using AniList search results."""
@@ -132,8 +147,8 @@ class AniListTitleResolver:
 
     def resolve_with_status(self, query: str) -> ProviderResolutionResult:
         try:
-            results = _run_with_timeout(
-                lambda: anilist_client.search_anime(query),
+            outcome = _run_with_timeout(
+                lambda: _search_anilist_with_status(query),
                 settings.search.title_resolution_timeout_seconds,
             )
         except FutureTimeoutError:
@@ -146,6 +161,15 @@ class AniListTitleResolver:
                 exc,
                 exc_info=True,
             )
+            return _transient_failure()
+
+        if isinstance(outcome, tuple) and len(outcome) == 2:
+            results, transient_failure = outcome
+        else:
+            # Backward-compatible seam for tests patching _run_with_timeout with
+            # a plain result list.
+            results, transient_failure = outcome, False
+        if transient_failure:
             return _transient_failure()
 
         if not results:
