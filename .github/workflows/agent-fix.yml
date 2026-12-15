@@ -141,4 +141,8 @@ jobs:
           set -euo pipefail
           # Sem commit não há evento synchronize; re-dispara o review para
           # validar correções feitas apenas no corpo/descrição do PR.
-          gh pr edit "$PR" --remove-label bot:changes --add-label bot:review || true
+          # Toggle explícito: remove antes de adicionar para garantir o evento
+          # `labeled` mesmo que a label já tenha ficado pendurada de um ciclo anterior.
+          gh pr edit "$PR" --remove-label bot:review || true
+          gh pr edit "$PR" --remove-label bot:changes || true
+          gh pr edit "$PR" --add-label bot:review
