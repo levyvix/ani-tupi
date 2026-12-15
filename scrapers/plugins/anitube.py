@@ -1,11 +1,13 @@
 from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
+import re
 import urllib.parse
 
 import httpx
 from bs4 import BeautifulSoup
 
 from models.models import AnimeMetadata, ScrapedEpisodes
+from scrapers.core.blogger_resolver import resolve_blogger_token
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
     extract_anivideo_hls,
@@ -100,6 +102,51 @@ class AniTube:
             logger.debug(f"AniTube episode fetch failed for '{anime}': {e}")
             return []
 
+    @staticmethod
+    def _iframe_urls(html: str) -> list[str]:
+        soup = BeautifulSoup(html, "html.parser")
+        urls: list[str] = []
+        for iframe in soup.find_all("iframe"):
+            src = iframe.get("src")
+            if isinstance(src, str) and src.startswith("http"):
+                urls.append(src)
+        # Resolve the fast Anivideo CDN player before the slower Blogger fallback.
+        return sorted(urls, key=lambda url: 0 if "api.anivideo.net/cdn/" in url else 1)
+
+    @staticmethod
+    def _extract_player_hls(html: str) -> str | None:
+        match = re.search(r'file:\s*["\']([^"\']+\.m3u8[^"\']*)["\']', html)
+        if not match:
+            return None
+        return match.group(1).replace("\\/", "/")
+
+    def _resolve_iframe_player(
+        self, iframe_url: str, episode_url: str, container: list, event
+    ) -> None:
+        response = http_get_with_retry(
+            iframe_url,
+            headers={
+                **HEADERS,
+                "Referer": episode_url,
+                "Sec-Fetch-Dest": "iframe",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "cross-site",
+            },
+            timeout=REQUEST_TIMEOUT,
+            follow_redirects=True,
+        )
+        player_html = response.text
+
+        if hls_url := self._extract_player_hls(player_html):
+            store_player_source(container, event, hls_url)
+            return
+
+        token_match = re.search(r"blogger\.com/video\.g\?token=([^\"'&<>\s]+)", player_html)
+        if token_match:
+            resolved_url = resolve_blogger_token(token_match.group(1))
+            if resolved_url:
+                store_player_source(container, event, resolved_url)
+
     def search_player_src(self, url: str, container: list, event) -> None:
         try:
             response = http_get_with_retry(
@@ -109,9 +156,15 @@ class AniTube:
 
             if hls_url := extract_anivideo_hls(html):
                 store_player_source(container, event, hls_url)
-
-            if container:
                 return
+
+            for iframe_url in self._iframe_urls(html):
+                try:
+                    self._resolve_iframe_player(iframe_url, url, container, event)
+                except (httpx.HTTPError, ValueError, KeyError) as e:
+                    logger.debug(f"AniTube iframe player failed for {iframe_url}: {e}")
+                if container:
+                    return
 
             raise Exception("No playable video source found in AniTube episode page")
         except httpx.HTTPError as e:

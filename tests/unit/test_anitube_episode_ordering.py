@@ -4,6 +4,9 @@ Unit tests for anitube scraper episode ordering with ?ord=1 parameter.
 
 import json
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from scrapers.plugins.anitube import AniTube
 
 
@@ -194,3 +197,127 @@ class TestAnitubeSearchAnimeAndPlayer:
         assert container == [
             "https://cdn.example.com/mao/9.mp4/index.m3u8",
         ]
+
+    @patch("scrapers.plugins.anitube.resolve_blogger_token")
+    @patch("scrapers.plugins.anitube.http_get_with_retry")
+    def test_search_player_src_resolves_iframe_players_in_order(self, mock_get, mock_blogger):
+        from pathlib import Path
+
+        fixture = (
+            Path(__file__).resolve().parents[1] / "fixtures" / "anitube_episode.html"
+        ).read_text()
+        cdn_player = (
+            '<script>jwplayer("v").setup({sources: [{file: '
+            '"https:\\/\\/cdn-sv01.maximaimg.online\\/stream\\/j\\/anime\\/05.mp4\\/index.m3u8"}]});</script>'
+        )
+        episode_url = "https://www.anitube.zip/video/1042682/"
+
+        def fake_get(url, **kwargs):
+            if url == episode_url:
+                return _response(fixture)
+            if "api.anivideo.net/cdn/" in url:
+                assert kwargs["headers"]["Sec-Fetch-Dest"] == "iframe"
+                return _response(cdn_player)
+            raise AssertionError(f"Blogger fallback should not be fetched: {url}")
+
+        mock_get.side_effect = fake_get
+        container = []
+        event = MagicMock()
+
+        self.scraper.search_player_src(episode_url, container, event)
+
+        assert container == [
+            "https://cdn-sv01.maximaimg.online/stream/j/anime/05.mp4/index.m3u8",
+        ]
+        mock_blogger.assert_not_called()
+
+    @patch("scrapers.plugins.anitube.resolve_blogger_token")
+    @patch("scrapers.plugins.anitube.http_get_with_retry")
+    def test_search_player_src_prefers_cdn_when_blogger_comes_first(self, mock_get, mock_blogger):
+        episode_html = (
+            '<iframe src="https://www.anitube.zip/proxy/0/1/bg.mp4"></iframe>'
+            '<iframe src="https://api.anivideo.net/cdn/v1.ok"></iframe>'
+        )
+        cdn_player = '<script>file: "https:\\/\\/cdn.example.com\\/05.mp4\\/index.m3u8"</script>'
+
+        def fake_get(url, **kwargs):
+            if url == "https://www.anitube.zip/video/1/":
+                return _response(episode_html)
+            if "api.anivideo.net/cdn/" in url:
+                return _response(cdn_player)
+            raise AssertionError(f"Blogger fallback should not be fetched: {url}")
+
+        mock_get.side_effect = fake_get
+        container = []
+
+        self.scraper.search_player_src("https://www.anitube.zip/video/1/", container, MagicMock())
+
+        assert container == ["https://cdn.example.com/05.mp4/index.m3u8"]
+        mock_blogger.assert_not_called()
+
+    @patch("scrapers.plugins.anitube.resolve_blogger_token")
+    @patch("scrapers.plugins.anitube.http_get_with_retry")
+    def test_search_player_src_skips_failing_iframe(self, mock_get, mock_blogger):
+        import httpx
+
+        episode_html = (
+            '<iframe src="https://api.anivideo.net/cdn/v1.broken"></iframe>'
+            '<iframe src="https://www.anitube.zip/proxy/0/1/bg.mp4"></iframe>'
+        )
+        blogger_player = '<iframe src="https://www.blogger.com/video.g?token=tok"></iframe>'
+
+        def fake_get(url, **kwargs):
+            if url == "https://www.anitube.zip/video/1/":
+                return _response(episode_html)
+            if "api.anivideo.net/cdn/" in url:
+                raise httpx.ConnectError("boom")
+            return _response(blogger_player)
+
+        mock_get.side_effect = fake_get
+        mock_blogger.return_value = "https://googlevideo.com/videoplayback?itag=22"
+        container = []
+
+        self.scraper.search_player_src("https://www.anitube.zip/video/1/", container, MagicMock())
+
+        assert container == ["https://googlevideo.com/videoplayback?itag=22"]
+
+    @patch("scrapers.plugins.anitube.resolve_blogger_token")
+    @patch("scrapers.plugins.anitube.http_get_with_retry")
+    def test_search_player_src_keeps_hls_when_blogger_fails(self, mock_get, mock_blogger):
+        episode_html = (
+            '<iframe src="https://api.anivideo.net/cdn/v1.ok"></iframe>'
+            '<iframe src="https://www.anitube.zip/proxy/0/1/bg.mp4"></iframe>'
+        )
+        cdn_player = '<script>file: "https:\\/\\/cdn.example.com\\/05.mp4\\/index.m3u8"</script>'
+        blogger_player = '<iframe src="https://www.blogger.com/video.g?token=tok"></iframe>'
+
+        def fake_get(url, **kwargs):
+            if url == "https://www.anitube.zip/video/1/":
+                return _response(episode_html)
+            if "api.anivideo.net/cdn/" in url:
+                return _response(cdn_player)
+            return _response(blogger_player)
+
+        mock_get.side_effect = fake_get
+        mock_blogger.side_effect = ValueError("resolver failed")
+        container = []
+
+        self.scraper.search_player_src("https://www.anitube.zip/video/1/", container, MagicMock())
+
+        assert container == ["https://cdn.example.com/05.mp4/index.m3u8"]
+
+    @patch("scrapers.plugins.anitube.http_get_with_retry")
+    def test_search_player_src_raises_when_no_player_found(self, mock_get):
+        mock_get.return_value = _response("<html><body>no players</body></html>")
+
+        with pytest.raises(Exception, match="No playable video source found"):
+            self.scraper.search_player_src("https://www.anitube.zip/video/1/", [], MagicMock())
+
+
+def test_anitube_is_discovered_and_loads():
+    from scrapers.loader import discover_plugin_names, load_plugins
+
+    assert "anitube" in discover_plugin_names()
+    instances = []
+    load_plugins(instances.append, plugins=["anitube"])
+    assert [instance.name for instance in instances] == ["anitube"]
