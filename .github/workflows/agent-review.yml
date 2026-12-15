@@ -24,6 +24,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]' &&
+       !startsWith(github.event.pull_request.head.ref, 'dependabot/') &&
        (github.event.action != 'labeled' || github.event.label.name == 'bot:review'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
