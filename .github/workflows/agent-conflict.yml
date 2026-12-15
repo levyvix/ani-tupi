@@ -235,12 +235,13 @@ jobs:
             echo "$UNMERGED"
             exit 1
           fi
-          if [ -s /tmp/touched.txt ]; then
-            git add -A
-          fi
+          git add -A
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-            git add -A
             git commit --no-edit
+          fi
+          if ! git merge-base --is-ancestor origin/master HEAD; then
+            echo "::error::Merge com origin/master não foi concluído (origin/master não é ancestral de HEAD)"
+            exit 1
           fi
           git push origin "HEAD:$HEAD_REF"
           gh pr edit "$PR" --repo "${{ github.repository }}" --remove-label bot:blocked || true
