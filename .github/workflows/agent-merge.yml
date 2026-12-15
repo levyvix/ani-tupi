@@ -41,7 +41,7 @@ jobs:
       - name: Gerar token do App reviewer
         if: steps.gate.outputs.skip != 'true'
         id: app
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.REVIEWER_APP_ID }}
           private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}

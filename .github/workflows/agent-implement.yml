@@ -35,7 +35,7 @@ jobs:
     steps:
       - name: Gerar token do App implementer
         id: app
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
           private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
