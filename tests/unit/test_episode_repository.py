@@ -544,6 +544,80 @@ class TestEpisodeRepository:
             ("http://slow.com", "slow"),
         ]
 
+    def test_search_episodes_isolates_malformed_batch_merge_failure(self, episode_repo):
+        """A malformed batch from one source must not abort other sources."""
+        snapshots = []
+
+        class BadScraper:
+            name = "bad"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [
+                    ScrapedEpisodes(
+                        titles=["Ep1", "Ep2"],
+                        urls=["http://only-one.com"],
+                        source="bad",
+                    )
+                ]
+
+        class GoodScraper:
+            name = "good"
+
+            def search_episodes(self, anime: str, url: str, params):
+                return [ScrapedEpisodes(titles=["Ep1"], urls=["http://good.com"], source="good")]
+
+        episode_repo.set_sources({"bad": BadScraper(), "good": GoodScraper()})
+        episode_repo.search_episodes(
+            "Malformed",
+            {
+                "Malformed": [
+                    ("http://bad.example", "bad", None),
+                    ("http://good.example", "good", None),
+                ]
+            },
+            on_partial_results=snapshots.append,
+        )
+
+        assert episode_repo.get_episode_list("Malformed") == [1]
+        assert episode_repo.get_all_episode_sources("Malformed", 1) == [("http://good.com", "good")]
+        assert episode_repo.get_last_search_failures("Malformed") == [
+            ("bad", "Mismatched episodes: 2 titles vs 1 URLs")
+        ]
+        assert snapshots
+        assert snapshots[-1]["completed_sources"] == ["good"]
+        assert snapshots[-1]["failed_sources"] == ["bad"]
+
+    def test_search_episodes_late_completion_records_deadline_message(
+        self, episode_repo, monkeypatch
+    ):
+        """A source finishing after the deadline without error records a timeout."""
+        monkeypatch.setattr(settings.performance, "search_timeout_seconds", 0.05)
+        finished = Event()
+
+        class LateScraper:
+            name = "late"
+
+            def search_episodes(self, anime: str, url: str, params):
+                try:
+                    time.sleep(0.1)
+                    return [
+                        ScrapedEpisodes(titles=["Ep1"], urls=["http://late.com"], source="late")
+                    ]
+                finally:
+                    finished.set()
+
+        episode_repo.set_sources({"late": LateScraper()})
+        episode_repo.search_episodes(
+            "Late",
+            {"Late": [("http://late.example", "late", None)]},
+        )
+
+        assert finished.wait(timeout=1)
+        assert episode_repo.get_episode_list("Late") == []
+        assert episode_repo.get_last_search_failures("Late") == [
+            ("late", "Anime source search deadline exceeded")
+        ]
+
     def test_search_episodes_falls_back_to_comma_source_and_skips_invalid(self, episode_repo):
         """Comma-separated sources use the first valid entry; unknown sources are pruned."""
 

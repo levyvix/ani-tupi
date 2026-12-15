@@ -581,9 +581,10 @@ class EpisodeRepository:
                     ):
                         timed_out_sources.append(source_name)
                         record_source_failure(source_name)
+                        error_message = str(outcome.error) if outcome.error is not None else ""
                         record_failure(
                             source_name,
-                            str(outcome.error) or "Anime source search deadline exceeded",
+                            error_message or "Anime source search deadline exceeded",
                         )
                         continue
 
@@ -593,14 +594,27 @@ class EpisodeRepository:
                         record_failure(source_name, str(outcome.error))
                         continue
 
-                    for batch in outcome.batches:
-                        self.add_episode_list(
+                    try:
+                        for batch in outcome.batches:
+                            self.add_episode_list(
+                                anime,
+                                batch.titles,
+                                batch.urls,
+                                batch.source,
+                                batch.season,
+                            )
+                    except Exception as exc:
+                        failed_sources.append(source_name)
+                        record_source_failure(source_name)
+                        record_failure(source_name, str(exc))
+                        logger.warning(
+                            "Failed to merge episodes for '%s' from source '%s': %r",
                             anime,
-                            batch.titles,
-                            batch.urls,
-                            batch.source,
-                            batch.season,
+                            source_name,
+                            exc,
+                            exc_info=True,
                         )
+                        continue
                     completed_sources.append(source_name)
 
                 emit_partial_results()
