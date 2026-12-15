@@ -16,6 +16,7 @@ __all__ = [
     "are_language_version_markers_compatible",
     "are_season_markers_compatible",
     "dedup_signature",
+    "dedup_signature_fuzzy_key",
     "get_compact_normalized_title_key",
     "get_language_version_markers",
     "get_season_markers",
@@ -24,6 +25,7 @@ __all__ = [
     "normalize_title_for_dedup",
     "normalize_title_text",
     "roman_to_int",
+    "signature_prefix_tokens",
     "signatures_merge",
 ]
 
@@ -472,6 +474,114 @@ _FUZZY_MERGE_THRESHOLD = 90
 # exactly instead of being left to the ratio.
 _DIGIT_RUN_RE = re.compile(r"\d+")
 
+# Conservative ratio used when deriving candidate-pruning bounds. The real
+# threshold is 90 and ``fuzz.ratio`` rounds to the nearest integer (so an 89.5
+# score can still become 90); staying below that keeps pruning exact.
+_FUZZY_BOUND_RATIO = 89
+# Prefix-filter token lengths. Trigram tokens cover short titles (and the
+# boundary band around 11 chars); titles >= 11 also use 4-gram tokens, whose
+# much larger token space dramatically reduces accidental candidate collisions.
+# Any title shorter than 11 can only merge with another title up to length 12
+# (2 * min / (len_a + len_b) >= 0.89), so titles >= 13 cannot merge with them.
+_FUZZY_Q4_MIN_LEN = 11
+_FUZZY_Q3_MAX_LEN = (111 * (_FUZZY_Q4_MIN_LEN - 1)) // 89
+# Tokens are ordered rarest-first so prefix-filter buckets hold the most
+# discriminating tokens. Common letters receive larger ranks and sort later,
+# keeping shared prefixes like "anime" out of most indexed prefixes.
+_GRAM_LETTER_RANK = {letter: rank for rank, letter in enumerate("zqxjvkbpgywfmcudlhrsnioate")}
+_GRAM_UNKNOWN_LETTER_RANK = max(_GRAM_LETTER_RANK.values(), default=0) + 1
+
+
+def _ceil_div(numerator: int, denominator: int) -> int:
+    return -(-numerator // denominator)
+
+
+def dedup_signature_fuzzy_key(
+    signature: tuple[str, int | None, frozenset[str]],
+) -> tuple[int | None, frozenset[str], tuple[str, ...]]:
+    """Return the exact prerequisites every fuzzy merge pair must share."""
+    base, season, lang_markers = signature
+    return season, lang_markers, tuple(_DIGIT_RUN_RE.findall(base))
+
+
+def _gram_score(gram: str) -> int:
+    return sum(_GRAM_LETTER_RANK.get(character, _GRAM_UNKNOWN_LETTER_RANK) for character in gram)
+
+
+def _gram_token_sort_key(token: tuple[str, int]) -> tuple[int, str, int]:
+    gram, occurrence = token
+    return _gram_score(gram), gram, occurrence
+
+
+def _gram_prefix_tokens(base: str, gram_size: int, min_overlap: int) -> list[tuple[str, int]]:
+    occurrence_counts: dict[str, int] = {}
+    tokens: list[tuple[str, int]] = []
+    for index in range(len(base) - gram_size + 1):
+        gram = base[index : index + gram_size]
+        occurrence = occurrence_counts.get(gram, 0) + 1
+        occurrence_counts[gram] = occurrence
+        tokens.append((gram, occurrence))
+    tokens.sort(key=_gram_token_sort_key)
+    prefix_len = max(1, len(tokens) - min_overlap + 1)
+    return tokens[:prefix_len]
+
+
+def _min_gram_overlap(total_len: int, gram_size: int) -> int:
+    """Conservative lower bound on shared q-gram occurrences for a merge."""
+    # An LCS of length M leaves >= (2q - 1)M - (q - 1)S - q + 1 shared
+    # q-gram occurrences in two strings of total length S. At the conservative
+    # 0.89 ratio M >= 0.445S, giving a linear lower bound in S.
+    if gram_size == 4:
+        return max(1, _ceil_div(115 * total_len - 3000, 1000))
+    return max(1, _ceil_div(225 * total_len - 2000, 1000))
+
+
+def _min_candidate_len(length: int, floor: int = _FUZZY_MERGE_MIN_LEN) -> int:
+    # 2 * min_len / (len_a + len_b) >= 0.89 => len_b >= 0.89 * len_a / 1.11.
+    return max(floor, (_FUZZY_BOUND_RATIO * length + 110) // 111)
+
+
+def _gram_multiset_overlap(first: str, second: str, gram_size: int) -> int:
+    counts: dict[str, int] = {}
+    for index in range(len(first) - gram_size + 1):
+        gram = first[index : index + gram_size]
+        counts[gram] = counts.get(gram, 0) + 1
+    overlap = 0
+    for index in range(len(second) - gram_size + 1):
+        gram = second[index : index + gram_size]
+        available = counts.get(gram, 0)
+        if available:
+            overlap += 1
+            counts[gram] = available - 1
+    return overlap
+
+
+def signature_prefix_tokens(
+    signature: tuple[str, int | None, frozenset[str]],
+) -> tuple[tuple[str, int], ...]:
+    """Return a sound prefix-filter token set for a dedup signature.
+
+    Any signature pair that can pass the fuzzy fallback must share at least one
+    token between their prefixes. Tokens are ``(q-gram, occurrence_index)``
+    pairs so set intersection equals q-gram multiset overlap. The prefix length
+    comes from a conservative lower bound on overlap for a merge at threshold
+    90; callers can therefore use this as a candidate index without changing
+    merge results.
+    """
+    base = signature[0]
+    length = len(base)
+    if length < _FUZZY_MERGE_MIN_LEN:
+        return ()
+
+    tokens: list[tuple[str, int]] = []
+    if length >= _FUZZY_Q4_MIN_LEN:
+        min_total = length + _min_candidate_len(length, _FUZZY_Q4_MIN_LEN)
+        tokens.extend(_gram_prefix_tokens(base, 4, _min_gram_overlap(min_total, 4)))
+    if length <= _FUZZY_Q3_MAX_LEN:
+        min_total = length + _min_candidate_len(length)
+        tokens.extend(_gram_prefix_tokens(base, 3, _min_gram_overlap(min_total, 3)))
+    return tuple(tokens)
+
 
 def signatures_merge(
     sig_a: tuple[str, int | None, frozenset[str]],
@@ -493,7 +603,20 @@ def signatures_merge(
         return False
     if _DIGIT_RUN_RE.findall(base_a) != _DIGIT_RUN_RE.findall(base_b):
         return False
-    if len(base_a) < _FUZZY_MERGE_MIN_LEN or len(base_b) < _FUZZY_MERGE_MIN_LEN:
+    len_a = len(base_a)
+    len_b = len(base_b)
+    if len_a < _FUZZY_MERGE_MIN_LEN or len_b < _FUZZY_MERGE_MIN_LEN:
+        return False
+    total_len = len_a + len_b
+    # fuzz.ratio is bounded above by 200 * min_len / (len_a + len_b). Reject
+    # when even that upper bound is below the conservative 89 score.
+    if 200 * min(len_a, len_b) < _FUZZY_BOUND_RATIO * total_len:
+        return False
+    # Cheap q-gram pre-filter before the ratio call: a merge pair shares at
+    # least the q-gram overlap lower bound, so a lower overlap cannot score 90.
+    min_lcs = _ceil_div(_FUZZY_BOUND_RATIO * total_len, 200)
+    required_overlap = max(1, 5 * min_lcs - 2 * total_len - 2)
+    if _gram_multiset_overlap(base_a, base_b, 3) < required_overlap:
         return False
     return fuzz.ratio(base_a, base_b) >= _FUZZY_MERGE_THRESHOLD
 

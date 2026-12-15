@@ -18,8 +18,10 @@ from services.repository.search_budget import budget_exhausted, within_search_bu
 from services.repository.source_priority import order_sources, record_source_failure
 from utils.title_normalization import (
     dedup_signature,
+    dedup_signature_fuzzy_key,
     normalize_search_cache_key,
     normalize_title_for_dedup,
+    signature_prefix_tokens,
     signatures_merge,
 )
 from utils.logging import get_logger
@@ -46,6 +48,62 @@ class _SourceSearchOutcome:
     error: Exception | None = None
 
 
+_DedupSignature = tuple[str, int | None, frozenset[str]]
+_FuzzyKey = tuple[int | None, frozenset[str], tuple[str, ...]]
+_FuzzyToken = tuple[str, int]
+
+
+class _FuzzySignatureBucket:
+    """Prefix-indexed signatures within one exact fuzzy-key bucket."""
+
+    def __init__(self) -> None:
+        self._postings: dict[_FuzzyToken, set[_DedupSignature]] = {}
+        self._ranks: dict[_DedupSignature, int] = {}
+
+    def add(self, signature: _DedupSignature, rank: int, tokens: tuple[_FuzzyToken, ...]) -> None:
+        self._ranks[signature] = rank
+        for token in tokens:
+            self._postings.setdefault(token, set()).add(signature)
+
+    def candidate_signatures(self, signature: _DedupSignature) -> list[_DedupSignature]:
+        tokens = signature_prefix_tokens(signature)
+        if not tokens:
+            return []
+        candidates: set[_DedupSignature] = set()
+        for token in tokens:
+            postings = self._postings.get(token)
+            if postings:
+                candidates.update(postings)
+        return sorted(candidates, key=self._ranks.__getitem__)
+
+
+class _FuzzySignatureIndex:
+    """Index dedup signatures so the fuzzy fallback only probes viable pairs."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[_FuzzyKey, _FuzzySignatureBucket] = {}
+        self._next_rank = 0
+
+    def add(self, signature: _DedupSignature) -> None:
+        rank = self._next_rank
+        self._next_rank += 1
+        tokens = signature_prefix_tokens(signature)
+        if not tokens:
+            return
+        key = dedup_signature_fuzzy_key(signature)
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            bucket = _FuzzySignatureBucket()
+            self._buckets[key] = bucket
+        bucket.add(signature, rank, tokens)
+
+    def candidate_signatures(self, signature: _DedupSignature) -> list[_DedupSignature]:
+        bucket = self._buckets.get(dedup_signature_fuzzy_key(signature))
+        if bucket is None:
+            return []
+        return bucket.candidate_signatures(signature)
+
+
 @dataclass
 class _SearchState:
     """Mutable working state owned by one search or by the compatibility view."""
@@ -53,6 +111,7 @@ class _SearchState:
     anime_to_urls: defaultdict[str, list] = field(default_factory=lambda: defaultdict(list))
     norm_titles: dict[str, str] = field(default_factory=dict)
     signatures: dict[tuple, str] = field(default_factory=dict)
+    signature_index: _FuzzySignatureIndex = field(default_factory=_FuzzySignatureIndex)
     metadata: dict = field(default_factory=dict)
     populated: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -134,7 +193,12 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
 
     @_sig_idx.setter
     def _sig_idx(self, value) -> None:
-        self._visible_state.signatures = dict(value or {})
+        signatures = dict(value or {})
+        self._visible_state.signatures = signatures
+        index = _FuzzySignatureIndex()
+        for signature in signatures:
+            index.add(signature)
+        self._visible_state.signature_index = index
 
     @property
     def _last_search_metadata(self):
@@ -369,9 +433,11 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             if existing_title is None:
                 # Fuzzy fallback: bridge minor cross-source transliteration variance
                 # ("Caramelise" vs "Carameliser") so entries still merge for fallback.
-                for existing_sig, candidate_title in state.signatures.items():
+                # The index pre-filters by exact prerequisites + prefix tokens;
+                # candidates are ordered by insertion so the first merge wins as before.
+                for existing_sig in state.signature_index.candidate_signatures(signature):
                     if signatures_merge(signature, existing_sig):
-                        existing_title = candidate_title
+                        existing_title = state.signatures[existing_sig]
                         break
 
             if existing_title is not None:
@@ -379,6 +445,7 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 return
 
             state.signatures[signature] = title
+            state.signature_index.add(signature)
             state.anime_to_urls[title].append((url, source, params))
 
     def _publish_state(self, state: _SearchState) -> None:
