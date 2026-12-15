@@ -56,6 +56,10 @@ def _selenium_attr(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_name, attr_name = spec
     try:
+        # Import direto (lazy) para o deptry reconhecer selenium como dependência;
+        # módulos específicos continuam resolvidos sob demanda pelo importlib.
+        import selenium  # noqa: F401
+
         module = importlib.import_module(module_name)
         return module if attr_name is None else getattr(module, attr_name)
     except ImportError as exc:
