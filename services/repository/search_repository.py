@@ -54,6 +54,17 @@ _PARTIAL_RESULTS_MIN_INTERVAL = 0.12
 # Clock seam for partial-result throttling (overridable in tests).
 _monotonic = time.monotonic
 
+# Short-lived negative cache for queries whose completed search returned nothing.
+# Kept independent from the positive search cache payload and invalidated by
+# ``clear_search_cache``.
+_NEGATIVE_SEARCH_CACHE_TTL_SECONDS = 300
+_NEGATIVE_SEARCH_CACHE_VALUE = True
+
+
+def _negative_search_cache_key(query: str) -> str:
+    return f"negative:{normalize_search_cache_key(query)}"
+
+
 PartialResultsCallback = Callable[[list[str], dict[str, Any]], None]
 
 
@@ -130,6 +141,7 @@ class _SearchState:
     signature_index: _FuzzySignatureIndex = field(default_factory=_FuzzySignatureIndex)
     metadata: dict = field(default_factory=dict)
     cancelled_sources: list[str] = field(default_factory=list)
+    failed_sources: list[str] = field(default_factory=list)
     populated: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -244,7 +256,10 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         from utils.cache import get_cache
 
         clear_episode_cache(query)
-        return get_cache().delete(normalize_search_cache_key(query))
+        cache = get_cache()
+        deleted_positive = cache.delete(normalize_search_cache_key(query))
+        deleted_negative = cache.delete(_negative_search_cache_key(query))
+        return deleted_positive or deleted_negative
 
     def _build_search_results(self, query: str, state: _SearchState | None = None) -> SearchResults:
         state = state or self._visible_state
@@ -415,6 +430,7 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                         continue
                     if outcome.error is not None:
                         record_source_failure(source)
+                        state.failed_sources.append(source)
                         continue
 
                     for anime in outcome.results:
@@ -502,6 +518,62 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 exc,
                 exc_info=True,
             )
+
+    def _has_negative_cache(self, query: str) -> bool:
+        try:
+            from utils.cache import get_cache
+
+            return get_cache().get(_negative_search_cache_key(query)) is not None
+        except Exception as exc:
+            logger.warning(
+                "Erro ao consultar cache negativo para %r: %r",
+                query,
+                exc,
+                exc_info=True,
+            )
+            return False
+
+    def _save_negative_cache(self, query: str) -> None:
+        try:
+            from utils.cache import get_cache
+
+            get_cache().set(
+                _negative_search_cache_key(query),
+                _NEGATIVE_SEARCH_CACHE_VALUE,
+                ttl=_NEGATIVE_SEARCH_CACHE_TTL_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Erro ao salvar cache negativo para %r: %r",
+                query,
+                exc,
+                exc_info=True,
+            )
+
+    def _build_empty_cache_result(
+        self, query: str, cache_check_ms: int, search_start: float
+    ) -> SearchResults:
+        total_ms = int((time.time() - search_start) * 1000)
+        state = _SearchState(populated=True)
+        state.metadata = {
+            "original_query": query,
+            "used_query": query,
+            "used_words": len(query.split()),
+            "total_words": len(query.split()),
+            "min_words": _PROGRESSIVE_SEARCH_MIN_WORDS,
+            "source": "cache",
+            "cache_hit": True,
+            "cache_age_seconds": 0,
+            "scraper_sources": [],
+            "timed_out_sources": [],
+            "cancelled_sources": [],
+            "cache_check_time_ms": cache_check_ms,
+            "scraper_execution_time_ms": 0,
+            "total_execution_time_ms": total_ms,
+        }
+        result = self._build_search_results(query, state)
+        self._publish_state(state)
+        return result
 
     def _collect_scraper_sources(self, state: _SearchState | None = None) -> list[str]:
         state = state or self._visible_state
@@ -616,6 +688,11 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             self._publish_state(state)
             return result
 
+        if self._has_negative_cache(query):
+            if verbose:
+                logger.info(f"ℹ️  Usando cache negativo para '{query}' (0 animes)")
+            return self._build_empty_cache_result(query, cache_check_ms, search_start)
+
         words = query.split()
         min_words = _PROGRESSIVE_SEARCH_MIN_WORDS
         scraper_start = time.time()
@@ -623,9 +700,12 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         last_used_query = query
         last_used_words = len(words)
         state = _SearchState()
+        all_word_attempts_exhausted = True
+        incomplete_source_attempt = False
 
         for num_words in range(len(words), min_words - 1, -1):
             if budget_exhausted():
+                all_word_attempts_exhausted = False
                 break
             partial_query = " ".join(words[:num_words])
             last_used_query = partial_query
@@ -644,6 +724,8 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                     cancel_event=cancel_event,
                 )
             state = attempt_state
+            if timed_out_sources or attempt_state.failed_sources:
+                incomplete_source_attempt = True
 
             if len(state.anime_to_urls) > 0:
                 if verbose and num_words < len(words):
@@ -656,10 +738,18 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                     f"ℹ️  0 resultados com '{partial_query}' ({num_words} palavras) → tentando com menos..."
                 )
             if cancel_event is not None and cancel_event.is_set():
+                all_word_attempts_exhausted = False
                 break
 
         if state.anime_to_urls:
             self._save_cache(query, verbose, state)
+        elif (
+            all_word_attempts_exhausted
+            and not incomplete_source_attempt
+            and not state.cancelled_sources
+            and not budget_exhausted()
+        ):
+            self._save_negative_cache(query)
 
         state.metadata = {
             "original_query": query,
