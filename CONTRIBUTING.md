@@ -143,6 +143,33 @@ uv run --locked pytest         # Testes sem reescrever o lock
 `just check` executa Ruff, Pyright, Deptry e Vulture. A CI roda os mesmos
 checks antes dos testes.
 
+### Testes em paralelo (pytest-xdist, opcional)
+
+A suíte roda em um único processo na CI. Para medir/experimentar paralelismo
+sem alterar dependências nem o lockfile:
+
+```bash
+just test-parallel   # uv run --locked --with pytest-xdist pytest -n auto
+```
+
+Medição local em 2026-12-15 (4 vCPU, 1984 testes, cobertura coletada), com três
+execuções de cada modo:
+
+| Modo | Tempo da suíte | Cobertura global | Cobertura `services/` |
+| --- | --- | --- | --- |
+| processo único | 33,2–34,0 s | 87,21% | 84,32% |
+| `-n auto` | 21,2–22,1 s | 86,78–86,79% | 84,22–84,30% |
+
+Os dois modos ficam acima dos gates (85% global, 80% em `services/`). Execuções
+com `--dist load`, `loadfile` e `worksteal` passaram sem testes flaky ou
+dependentes de ordem; sockets UNIX usam `tmp_path`, caches usam diretórios
+temporários e cada worker tem seus próprios singletons. A diferença de cobertura
+ficou abaixo de 0,5 ponto percentual.
+
+A CI continua single-process porque adotar `-n auto` exige incluir
+`pytest-xdist` nas dependências de desenvolvimento (`pyproject.toml`/`uv.lock`)
+e alterar o workflow de testes, incluindo a combinação do relatório de cobertura.
+
 ### Git hooks (prek)
 
 O repositório usa [prek](https://github.com/j178/prek), o pre-commit em Rust já

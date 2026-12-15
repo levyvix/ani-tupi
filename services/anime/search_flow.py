@@ -35,6 +35,7 @@ from services.anime.search_result_models import (
     DualSearchResults,
     ManualSearchSelection,
 )
+from services.anime.search_selection import PartialSearchChooser
 from services.anime.search_state import IncrementalSearchState, SearchResultSet
 
 __all__ = [
@@ -111,14 +112,18 @@ def search_anime_flow(args):
             selected_search_results = cache_results
             break
 
-        search_result = search_incremental._select_from_manual_search_results(
-            search_queries.contextual_incremental_search(
-                candidate_query,
-                reference_title=resolution.resolved_title if resolution else candidate_query,
-            ),
+        partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
+        contextual_results = search_queries.contextual_incremental_search(
             candidate_query,
-            args,
+            reference_title=resolution.resolved_title if resolution else candidate_query,
+            on_partial_results=partial_chooser.on_partial_results,
+            cancel_event=partial_chooser.cancel_event,
         )
+        search_result = partial_chooser.selection
+        if search_result is None:
+            search_result = search_incremental._select_from_manual_search_results(
+                contextual_results, candidate_query, args
+            )
         if search_result.was_cancelled:
             return None, None, None
 
@@ -155,17 +160,22 @@ def search_anime_flow(args):
                 selected_search_results = cache_results
                 break
 
+            partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
             contextual_results = search_queries.contextual_incremental_search(
                 candidate_query,
                 reference_title=fallback_resolution.resolved_title
                 if fallback_resolution
                 else candidate_query,
+                on_partial_results=partial_chooser.on_partial_results,
+                cancel_event=partial_chooser.cancel_event,
             )
-            search_result = search_incremental._select_from_manual_search_results(
-                contextual_results,
-                candidate_query,
-                args,
-            )
+            search_result = partial_chooser.selection
+            if search_result is None:
+                search_result = search_incremental._select_from_manual_search_results(
+                    contextual_results,
+                    candidate_query,
+                    args,
+                )
             if search_result.was_cancelled:
                 return None, None, None
 
@@ -185,6 +195,14 @@ def search_anime_flow(args):
     fallback_queries = [query, search_query_used]
     if fallback_resolution:
         fallback_queries.append(fallback_resolution.resolved_title)
+
+    # Selection from the dual/manual search already carries the invocation
+    # snapshot. Only fall back to a fresh scraper search when that snapshot has
+    # no sources for the chosen title.
+    if selected_search_results is not None and not selected_search_results.get_sources_for_title(
+        selected_anime
+    ):
+        selected_search_results = None
 
     if selected_search_results is None:
         selected_search_results = search_queries._find_anime_search_results(

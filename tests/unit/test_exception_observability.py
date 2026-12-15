@@ -425,3 +425,39 @@ def test_no_silent_except_exception_pass_in_production_code():
                 offenders.append(f"{path.relative_to(root)}:{node.lineno}")
 
     assert offenders == []
+
+
+def test_console_hides_tracebacks_while_file_log_keeps_them(tmp_path):
+    """User-facing console should not print loguru exception tracebacks."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(root)}
+    script = (
+        "from utils.logging import configure_logging, get_logger\n"
+        "configure_logging(debug=False)\n"
+        "logger = get_logger('test')\n"
+        "try:\n"
+        "    raise RuntimeError('plugin exploded')\n"
+        "except Exception as exc:\n"
+        "    logger.warning('plugin failed: %r', exc, exc_info=True)\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "plugin failed: RuntimeError('plugin exploded')" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert (
+        "plugin failed: RuntimeError('plugin exploded')"
+        in (tmp_path / ".local" / "state" / "ani-tupi" / "ani-tupi.log").read_text()
+    )

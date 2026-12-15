@@ -2,6 +2,7 @@
 
 from threading import Event
 from time import monotonic
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -59,7 +60,10 @@ def test_progressive_search_exhausts_one_budget(repository, monkeypatch):
             release.wait(timeout=2)
         return httpx.Response(200, request=httpx.Request(method, url), text="")
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(
+        "scrapers.plugins.utils.get_shared_http_client",
+        lambda: SimpleNamespace(request=request),
+    )
     try:
         start = monotonic()
         results = repository.search_anime("Multiple search terms here", verbose=False)
@@ -102,7 +106,10 @@ def test_episode_cache_preserves_source_and_expires_by_status(
             </div>""",
         )
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(
+        "scrapers.plugins.utils.get_shared_http_client",
+        lambda: SimpleNamespace(request=request),
+    )
     repository.add_anime("Example", "https://example.org/catalog", "sushianimes", {"season": 1})
     repository.search_episodes("Example", anilist_id=77)
     repository.search_episodes("Example", anilist_id=77)
@@ -140,7 +147,10 @@ def test_clear_single_title_invalidates_only_its_episode_batches(
             </div>""",
         )
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(
+        "scrapers.plugins.utils.get_shared_http_client",
+        lambda: SimpleNamespace(request=request),
+    )
     for title in ["Example", "Example 2"]:
         repository.add_anime(title, "https://example.org/list", "sushianimes", {"season": 1})
         repository.search_episodes(title, anilist_id=77)

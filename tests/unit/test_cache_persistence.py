@@ -442,7 +442,7 @@ class TestCacheTypeFactory:
 
         with patch("utils.cache.settings") as mock_settings:
             mock_settings.performance.smart_cache_max_size_mb = 50
-            mock_settings.performance.search_cache_ttl = 3600
+            mock_settings.cache.search_cache_ttl_seconds = 3600
             mock_settings.performance.default_ttl_hours = 1
             mock_settings.cache.cache_dir = tmp_path / "disk_cache"
             cache = create_cache(CacheType.DISK)
@@ -453,7 +453,7 @@ class TestCacheTypeFactory:
 
         with patch("utils.cache.settings") as mock_settings:
             mock_settings.performance.smart_cache_max_size_mb = 50
-            mock_settings.performance.search_cache_ttl = 3600
+            mock_settings.cache.search_cache_ttl_seconds = 3600
             mock_settings.performance.default_ttl_hours = 1
             mock_settings.cache.cache_dir = tmp_path / "hybrid_cache"
             cache = create_cache(CacheType.HYBRID)
@@ -491,7 +491,7 @@ class TestGlobalCacheFunctions:
         with patch("utils.cache.settings") as mock_settings:
             mock_settings.performance.cache_type = "memory"
             mock_settings.performance.smart_cache_max_size_mb = 50
-            mock_settings.performance.search_cache_ttl = 3600
+            mock_settings.cache.search_cache_ttl_seconds = 3600
             result = cache_mod.get_cache()
         assert isinstance(result, Cache)
 

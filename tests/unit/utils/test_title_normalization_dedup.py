@@ -19,8 +19,10 @@ from utils.title_normalization import (
     are_language_version_markers_compatible,
     are_season_markers_compatible,
     dedup_signature,
+    dedup_signature_fuzzy_key,
     get_compact_normalized_title_key,
     normalize_title_for_dedup,
+    signature_prefix_tokens,
     signatures_merge,
 )
 
@@ -672,3 +674,29 @@ class TestSignaturesMerge:
     def test_short_base_keys_stay_on_exact_match(self):
         # Below the length floor a single edit is proportionally huge — no fuzzy merge.
         assert not signatures_merge(dedup_signature("Naruto"), dedup_signature("Boruto"))
+
+    def test_fuzzy_key_requires_matching_prerequisites(self):
+        base_sig = dedup_signature("Otome Kaijuu Caramelise 100 Dublado")
+        variant_sig = dedup_signature("Otome Kaijuu Carameliser 100 Dublado")
+        assert dedup_signature_fuzzy_key(base_sig) == dedup_signature_fuzzy_key(variant_sig)
+        assert dedup_signature_fuzzy_key(base_sig) == (None, frozenset({"dub"}), ("100",))
+        assert dedup_signature_fuzzy_key(base_sig) != dedup_signature_fuzzy_key(
+            dedup_signature("Otome Kaijuu Caramelise 200 Dublado")
+        )
+        assert dedup_signature_fuzzy_key(base_sig) != dedup_signature_fuzzy_key(
+            dedup_signature("Otome Kaijuu Caramelise 100 Legendado")
+        )
+        assert dedup_signature_fuzzy_key(base_sig) != dedup_signature_fuzzy_key(
+            dedup_signature("Otome Kaijuu Caramelise 100 Dublado 2")
+        )
+
+    def test_prefix_tokens_intersect_for_fuzzy_merge_candidates(self):
+        left = dedup_signature("Otome Kaijuu Caramelise")
+        right = dedup_signature("Otome Kaijuu Carameliser")
+        assert set(signature_prefix_tokens(left)) & set(signature_prefix_tokens(right))
+        # Every fuzzy merge pair, including an insertion-shifted edge case at
+        # the threshold, must share at least one indexed token.
+        short = ("abcdefghi", None, frozenset())
+        shifted = ("abcxdefyghi", None, frozenset())
+        assert signatures_merge(short, shifted)
+        assert set(signature_prefix_tokens(short)) & set(signature_prefix_tokens(shifted))

@@ -59,7 +59,7 @@ class SettingsManagementService:
             "sources": "Ative fontes e defina a ordem de preferência.",
             "anime_download": "Pastas, formato e comportamento dos downloads de anime.",
             "manga": "Fontes, leitor de PDF e comportamento dos downloads de mangá.",
-            "cache": "Validade dos dados guardados e limites de desempenho.",
+            "cache": "Validade dos caches de busca, episódios e vídeo e limites de desempenho.",
             "airing": "Exibição de animes com episódios recentes.",
             "updates": "Verificação de novas versões do ani-tupi.",
             "player": "Opções do player e registros para diagnóstico.",

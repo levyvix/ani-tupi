@@ -6,8 +6,14 @@ from argparse import Namespace
 from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
-from models.models import AniListAnime, AniListTitle, AnimeTitleResolution, ScraperCacheData
-from services.anime.search_queries import _ensure_anime_sources_in_repo
+from models.models import (
+    AniListAnime,
+    AniListTitle,
+    AnimeSearchResult,
+    AnimeTitleResolution,
+    ScraperCacheData,
+    SearchResults,
+)
 from services.anime.search_service import (
     ContextualSearchResults,
     DualSearchResults,
@@ -539,23 +545,65 @@ def test_search_anime_flow_fails_cleanly_when_resolution_fails(
     mock_resolve_query.assert_called_once_with("unknown title")
 
 
-def test_ensure_anime_sources_in_repo_after_dual_search_worker():
-    """Dual search menus must re-register sources in the main process."""
-    selected = "Koko wa Ore ni Makasete Saki ni Ike to Ittekara"
-    fallback = "Koko wa Ore ni Makasete Saki"
-    anime_to_urls = {}
-    mock_rep = Mock(anime_to_urls=anime_to_urls)
+def test_search_anime_flow_reuses_dual_search_results_without_research():
+    """Selecting a dual-search title must not re-run scrapers to hydrate state."""
+    snapshot = SearchResults(
+        query="dandadan",
+        results=(
+            AnimeSearchResult(
+                title="Dandadan",
+                normalized_title="dandadan",
+                sources=(("https://example.test/dandadan", "animefire", {}),),
+            ),
+        ),
+    )
+    dual = DualSearchResults(
+        user_query="Dandadan",
+        user_results=ContextualSearchResults(
+            state=make_state(["Dandadan [animefire]"], query="dandadan", word_count=1),
+            titles_with_sources=["Dandadan [animefire]"],
+            used_query="dandadan",
+            search_results=snapshot,
+        ),
+        official_query="Dandadan Kanzenban",
+        official_results=ContextualSearchResults(
+            state=make_state([], query="dandadan", word_count=1),
+            titles_with_sources=[],
+            used_query="dandadan",
+        ),
+    )
+    mock_rep = Mock()
+    mock_rep.get_available_seasons.return_value = [1]
+    mock_rep.get_episode_list.return_value = ["Episode 1"]
 
-    def search_anime(query, verbose=False):
-        if query == fallback:
-            anime_to_urls[selected] = [("https://example.test/anime", "fake", {})]
-        return []
+    with (
+        patch("services.anime.search_service.rep", mock_rep),
+        patch("services.anime.search_queries.rep", mock_rep),
+        patch("services.anime.search_service.ui_bridge.loading", nullcontext),
+        patch(
+            "services.anime.search_service.ui_bridge.menu_navigate",
+            return_value="Dandadan [animefire]",
+        ),
+        patch(
+            "services.anime.search_queries._resolve_search_query",
+            return_value=AnimeTitleResolution(
+                original_query="Dandadan",
+                resolved_title="Dandadan Kanzenban",
+                provider="jikan",
+                confidence=94,
+                aliases=("Dandadan Kanzenban", "Dandadan"),
+            ),
+        ),
+        patch("services.anilist.anilist_service.get_scraper_cache", return_value=None),
+        patch(
+            "services.anime.search_queries.run_dual_contextual_search",
+            return_value=dual,
+        ),
+        patch("services.anime.search_queries._find_anime_search_results") as mock_find,
+    ):
+        result = search_anime_flow(build_args("Dandadan"))
 
-    mock_rep.search_anime.side_effect = search_anime
-
-    with patch("services.anime.search_queries.rep", mock_rep):
-        assert _ensure_anime_sources_in_repo(selected, fallback)
-
-    assert anime_to_urls[selected]
-    assert mock_rep.search_anime.call_args_list[0].args == (selected,)
-    assert mock_rep.search_anime.call_args_list[1].args == (fallback,)
+    assert result == ("Dandadan", 0, "animefire")
+    mock_find.assert_not_called()
+    mock_rep.search_anime.assert_not_called()
+    mock_rep.search_episodes.assert_called_once_with("Dandadan", search_results=snapshot)

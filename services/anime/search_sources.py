@@ -20,7 +20,15 @@ class ScraperSearchOutcome:
 
 
 def perform_scraper_search(
-    partial_query: str, *, repository, discover_anilist, get_ranked_titles, ranker, log
+    partial_query: str,
+    *,
+    repository,
+    discover_anilist,
+    get_ranked_titles,
+    ranker,
+    log,
+    on_partial_results=None,
+    cancel_event=None,
 ) -> ScraperSearchOutcome:
     """Run a scraper search for ``partial_query`` and rank the results.
 
@@ -35,7 +43,12 @@ def perform_scraper_search(
         copy_context().run, discover_anilist, partial_query
     )
     try:
-        search_results = repository.search_anime(partial_query, verbose=True)
+        search_kwargs = {}
+        if on_partial_results is not None:
+            search_kwargs["on_partial_results"] = on_partial_results
+        if cancel_event is not None:
+            search_kwargs["cancel_event"] = cancel_event
+        search_results = repository.search_anime(partial_query, verbose=True, **search_kwargs)
 
         search_metadata = repository.get_search_metadata(search_results=search_results)
         used_query = search_metadata.used_query or partial_query
@@ -45,7 +58,20 @@ def perform_scraper_search(
         anilist_results = None
         try:
             log.info("🔍 Conferindo correspondência e progresso no AniList...")
-            anilist_results = discovery_future.result(timeout=remaining_search_time())
+            if cancel_event is None:
+                anilist_results = discovery_future.result(timeout=remaining_search_time())
+            else:
+                while not cancel_event.is_set():
+                    timeout = remaining_search_time()
+                    slice_timeout = 0.05 if timeout is None else min(timeout, 0.05)
+                    try:
+                        anilist_results = discovery_future.result(timeout=slice_timeout)
+                        break
+                    except TimeoutError:
+                        if discovery_future.done():
+                            anilist_results = discovery_future.result()
+                            break
+                        continue
             if anilist_results:
                 ranking_query = anilist_results[0].title
                 anilist_reference_title = ranking_query

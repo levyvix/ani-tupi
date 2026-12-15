@@ -299,6 +299,14 @@ No menu `ani-tupi config`:
 As alterações ficam em `~/.config/ani-tupi/settings.json` e substituem os valores
 padrão da aplicação. Configure todas as opções pelo menu `ani-tupi config`.
 
+Chaves antigas de cache/desempenho em `settings.json` são migradas
+automaticamente na leitura e regravadas no formato canônico ao salvar:
+`performance.search_cache_ttl` → `cache.search_cache_ttl_seconds`,
+`performance.episodes_cache_ttl` → `cache.episodes_cache_ttl_seconds`,
+`cache.video_url_cache_ttl_seconds` → `performance.video_url_cache_ttl_seconds`
+e `cache.cache_max_size_bytes` → `performance.smart_cache_max_size_mb` (bytes
+convertidos para MB). Campos sem efeito foram removidos do menu.
+
 **💡 Dica para melhores resultados de busca:**
 Tente usar o nome do anime em japonês ou romaji para maior precisão. Por exemplo:
 - Em vez de "Attack on Titan", tente "Shingeki no Kyojin"

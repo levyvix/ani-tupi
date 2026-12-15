@@ -142,10 +142,9 @@ class SeleniumWebDriver:
                 self.driver.set_page_load_timeout(bounded_timeout(self.timeout))
                 self.driver.get(url)
 
-                # Add small random delay to mimic human browsing
-                sleep_with_search_deadline(random.uniform(0.5, 1.5))
-
-                # Wait for Cloudflare challenge to clear if present (up to 15s)
+                # Only wait when a challenge is actually rendered: the delay
+                # lives inside _wait_for_cloudflare_challenge, so normal pages
+                # no longer pay a fixed sleep after every navigation.
                 self._wait_for_cloudflare_challenge()
 
                 # Wait for specific element if provided
@@ -221,7 +220,6 @@ class SeleniumWebDriver:
             try:
                 self.driver.set_page_load_timeout(bounded_timeout(self.timeout))
                 self.driver.get(referer)
-                sleep_with_search_deadline(random.uniform(0.5, 1.0))
                 self._wait_for_cloudflare_challenge()
             except SearchDeadlineExceeded:
                 raise

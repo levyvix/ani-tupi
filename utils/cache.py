@@ -375,7 +375,7 @@ def create_cache(cache_type: CacheType | str) -> Cache:
     if cache_type == CacheType.MEMORY:
         return MemoryCache(
             max_size_mb=settings.performance.smart_cache_max_size_mb,
-            default_ttl=settings.performance.search_cache_ttl,
+            default_ttl=settings.cache.search_cache_ttl_seconds,
         )
     elif cache_type == CacheType.DISK:
         return DiskCache(default_ttl=settings.performance.default_ttl_hours * 3600)

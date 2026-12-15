@@ -38,7 +38,11 @@ def _get_ranked_titles_with_sources(
     )
 
 
-def _perform_scraper_search(partial_query: str) -> ScraperSearchOutcome:
+def _perform_scraper_search(
+    partial_query: str,
+    on_partial_results=None,
+    cancel_event=None,
+) -> ScraperSearchOutcome:
     """Use injected search dependencies while preserving the legacy patch point."""
 
     def discover_anilist(query: str):
@@ -46,6 +50,11 @@ def _perform_scraper_search(partial_query: str) -> ScraperSearchOutcome:
 
         return auto_discover_anilist_id(query)
 
+    extra_kwargs = {}
+    if on_partial_results is not None:
+        extra_kwargs["on_partial_results"] = on_partial_results
+    if cancel_event is not None:
+        extra_kwargs["cancel_event"] = cancel_event
     return perform_scraper_search(
         partial_query,
         repository=rep,
@@ -53,7 +62,46 @@ def _perform_scraper_search(partial_query: str) -> ScraperSearchOutcome:
         get_ranked_titles=_get_ranked_titles_with_sources,
         ranker=rank_anime_results_by_reference,
         log=logger,
+        **extra_kwargs,
     )
+
+
+def _is_cancelled(cancel_event) -> bool:
+    return cancel_event is not None and cancel_event.is_set()
+
+
+def _partial_progress_message(base_message: str, metadata: dict) -> str:
+    total = metadata.get("total_sources")
+    completed = len(metadata.get("completed_sources", []))
+    result_count = metadata.get("result_count", 0)
+    if total:
+        return f"{base_message} ({completed}/{total} fontes, {result_count} resultado(s))"
+    return base_message
+
+
+def _execute_scraper_search(
+    message: str,
+    query: str,
+    on_partial_results=None,
+    cancel_event=None,
+) -> ScraperSearchOutcome:
+    """Run one scraper search while updating the spinner and forwarding partials."""
+    with ui_bridge.loading(message) as loading_handle:
+        if on_partial_results is None and cancel_event is None:
+            return _perform_scraper_search(query)
+
+        def emit_partial(titles: list[str], metadata: dict) -> None:
+            update = getattr(loading_handle, "update", None)
+            if callable(update):
+                update(_partial_progress_message(message, metadata))
+            if on_partial_results is not None:
+                on_partial_results(titles, metadata)
+
+        return _perform_scraper_search(
+            query,
+            on_partial_results=emit_partial,
+            cancel_event=cancel_event,
+        )
 
 
 def _select_from_manual_search_results(
@@ -130,6 +178,8 @@ def incremental_search_anime(
     english_title: str | None = None,
     romaji_title: str | None = None,
     try_alternate_title: bool = True,
+    on_partial_results=None,
+    cancel_event=None,
 ) -> tuple[IncrementalSearchState, list[str]]:
     """Perform incremental anime search starting with 1 word and adding progressively.
 
@@ -193,8 +243,12 @@ def incremental_search_anime(
             # Initial search: execute scraper search (only happens once)
             # All subsequent iterations will filter this base result set
             try:
-                with ui_bridge.loading(f"Buscando '{partial_query}'..."):
-                    outcome = _perform_scraper_search(partial_query)
+                outcome = _execute_scraper_search(
+                    f"Buscando '{partial_query}'...",
+                    partial_query,
+                    on_partial_results=on_partial_results,
+                    cancel_event=cancel_event,
+                )
 
                 used_query = outcome.used_query
                 if outcome.anilist_reference_title:
@@ -227,12 +281,20 @@ def incremental_search_anime(
                     # prefixes. Start that pass with the complete title so a
                     # slug-based catalog can resolve the exact AniList name.
                     full_query = " ".join(words)
-                    if full_query != partial_query and not budget_exhausted():
+                    if (
+                        full_query != partial_query
+                        and not budget_exhausted()
+                        and not _is_cancelled(cancel_event)
+                    ):
                         _debug_incremental_search(
                             f"empty base results; retrying full title '{full_query}'"
                         )
-                        with ui_bridge.loading(f"Buscando '{full_query}'..."):
-                            fallback_outcome = _perform_scraper_search(full_query)
+                        fallback_outcome = _execute_scraper_search(
+                            f"Buscando '{full_query}'...",
+                            full_query,
+                            on_partial_results=on_partial_results,
+                            cancel_event=cancel_event,
+                        )
 
                         used_query = fallback_outcome.used_query
                         if fallback_outcome.anilist_reference_title:
@@ -251,7 +313,12 @@ def incremental_search_anime(
                         if current_results:
                             base_results = current_results.copy()
 
-                    if try_alternate_title and not current_results and not budget_exhausted():
+                    if (
+                        try_alternate_title
+                        and not current_results
+                        and not budget_exhausted()
+                        and not _is_cancelled(cancel_event)
+                    ):
                         alternate_title = state.alternative_title
                         if alternate_title:
                             alternate_variations = normalize_anime_title(
@@ -267,8 +334,12 @@ def incremental_search_anime(
                                 _debug_incremental_search(
                                     f"empty full title; retrying alternate '{alternate_title}'"
                                 )
-                                with ui_bridge.loading(f"Buscando '{alternate_title}'..."):
-                                    alternate_outcome = _perform_scraper_search(alternate_title)
+                                alternate_outcome = _execute_scraper_search(
+                                    f"Buscando '{alternate_title}'...",
+                                    alternate_title,
+                                    on_partial_results=on_partial_results,
+                                    cancel_event=cancel_event,
+                                )
 
                                 current_results = alternate_outcome.titles_with_sources
                                 current_word_count = len(words)
@@ -332,7 +403,12 @@ def incremental_search_anime(
                 #   (2+ words = specific enough query to be worth re-searching all scrapers)
                 # - This ensures we don't miss results from APIs that only match multi-word queries
                 #   (e.g., AnimesDigital finds Re:Zero for "re zero" but not for "re")
-                if len(filtered) <= 3 and current_word_count >= 2 and not budget_exhausted():
+                if (
+                    len(filtered) <= 3
+                    and current_word_count >= 2
+                    and not budget_exhausted()
+                    and not _is_cancelled(cancel_event)
+                ):
                     logger.debug(
                         f"Only {len(filtered)} filtered results for '{partial_query}', "
                         "performing fresh search instead"
@@ -341,8 +417,12 @@ def incremental_search_anime(
                         f"fresh_search triggered for='{partial_query}' because filtered_count={len(filtered)}"
                     )
                     # Clear and re-search with the full query
-                    with ui_bridge.loading(f"Buscando '{partial_query}'..."):
-                        outcome = _perform_scraper_search(partial_query)
+                    outcome = _execute_scraper_search(
+                        f"Buscando '{partial_query}'...",
+                        partial_query,
+                        on_partial_results=on_partial_results,
+                        cancel_event=cancel_event,
+                    )
 
                     used_query = outcome.used_query
                     if outcome.anilist_reference_title:

@@ -3,8 +3,9 @@
 import json
 import os
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def get_data_path() -> Path:
@@ -30,27 +31,112 @@ def get_user_settings_file() -> Path:
     return get_user_config_path() / "settings.json"
 
 
+_CACHE_PERFORMANCE_LEGACY_ALIASES = (
+    ("performance", "search_cache_ttl", "cache", "search_cache_ttl_seconds"),
+    ("performance", "episodes_cache_ttl", "cache", "episodes_cache_ttl_seconds"),
+    ("cache", "video_url_cache_ttl_seconds", "performance", "video_url_cache_ttl_seconds"),
+)
+_CACHE_PERFORMANCE_REMOVED_KEYS = {
+    "cache": (
+        "anilist_auto_discover",
+        "cache_max_size_bytes",
+        "background_refresh_enabled",
+        "background_refresh_threshold_seconds",
+        "background_refresh_max_workers",
+    ),
+    "performance": (
+        "http_retry_attempts",
+        "source_ttls",
+    ),
+}
+
+
+def migrate_legacy_cache_performance_settings(data: Any) -> Any:
+    """Map legacy/duplicate cache-performance keys to their canonical fields.
+
+    Legacy aliases are migrated when the canonical key is absent:
+    - ``performance.search_cache_ttl`` -> ``cache.search_cache_ttl_seconds``
+    - ``performance.episodes_cache_ttl`` -> ``cache.episodes_cache_ttl_seconds``
+    - ``cache.video_url_cache_ttl_seconds`` -> ``performance.video_url_cache_ttl_seconds``
+    - ``cache.cache_max_size_bytes`` -> ``performance.smart_cache_max_size_mb`` (bytes to MB)
+
+    Canonical keys always win when both old and new keys are present. Removed
+    fields for unimplemented features are dropped so they no longer appear in
+    persisted settings.
+    """
+    if not isinstance(data, dict):
+        return data
+
+    result = dict(data)
+    groups: dict[str, dict[str, Any]] = {}
+    for name in ("cache", "performance"):
+        value = result.get(name)
+        if isinstance(value, dict):
+            groups[name] = dict(value)
+    if not groups:
+        return result
+
+    for src_group, src_key, dst_group, dst_key in _CACHE_PERFORMANCE_LEGACY_ALIASES:
+        source = groups.get(src_group)
+        if source is None or src_key not in source:
+            continue
+        value = source.pop(src_key)
+        target = groups.get(dst_group)
+        if target is None:
+            target = {}
+            groups[dst_group] = target
+        if dst_key not in target:
+            target[dst_key] = value
+
+    cache_group = groups.get("cache")
+    if cache_group is not None and "cache_max_size_bytes" in cache_group:
+        legacy_bytes = cache_group.pop("cache_max_size_bytes")
+        target = groups.get("performance")
+        if target is None:
+            target = {}
+            groups["performance"] = target
+        if (
+            "smart_cache_max_size_mb" not in target
+            and isinstance(legacy_bytes, (int, float))
+            and not isinstance(legacy_bytes, bool)
+        ):
+            megabytes = int(legacy_bytes // (1024 * 1024))
+            target["smart_cache_max_size_mb"] = max(1, min(500, megabytes))
+
+    for group_name, keys in _CACHE_PERFORMANCE_REMOVED_KEYS.items():
+        group = groups.get(group_name)
+        if group is None:
+            continue
+        for key in keys:
+            group.pop(key, None)
+
+    for name, group in groups.items():
+        result[name] = group
+    return result
+
+
 def load_user_settings_overrides() -> dict:
-    """Load user settings overrides from JSON file."""
+    """Load user settings overrides from JSON file and migrate legacy keys."""
     settings_file = get_user_settings_file()
     if not settings_file.exists():
         return {}
     try:
         data = json.loads(settings_file.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return data
+            return migrate_legacy_cache_performance_settings(data)
     except (OSError, json.JSONDecodeError):
         pass
     return {}
 
 
 def save_user_settings_overrides(overrides: dict) -> None:
-    """Persist user settings overrides atomically."""
+    """Persist user settings overrides atomically using canonical keys."""
     settings_file = get_user_settings_file()
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     temp_file = settings_file.with_suffix(".json.tmp")
+    normalized = migrate_legacy_cache_performance_settings(overrides)
     temp_file.write_text(
-        json.dumps(overrides, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
+        json.dumps(normalized, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
     )
     temp_file.replace(settings_file)
 
@@ -113,10 +199,6 @@ class CacheSettings(BaseModel):
         default_factory=lambda: get_data_path() / "cache",
         description="Caminho da pasta de cache",
     )
-    anilist_auto_discover: bool = Field(
-        True,
-        description="Encontrar automaticamente o ID do AniList em buscas manuais por similaridade",
-    )
     anilist_fuzzy_threshold: int = Field(
         90,
         ge=70,
@@ -127,42 +209,16 @@ class CacheSettings(BaseModel):
         True,
         description="Guardar listas de episódios por fonte durante buscas interativas",
     )
-    # TTL Configuration
+    # Canonical TTL fields for search and episode caching.
     search_cache_ttl_seconds: int = Field(
         3600,
         ge=60,
-        description="Tempo de validade do cache de buscas, em segundos (padrão: 1 hora)",
+        description="Tempo de validade do cache de buscas, em segundos (padrão: 3600; também define o TTL padrão do cache em memória)",
     )
     episodes_cache_ttl_seconds: int = Field(
         1800,
         ge=60,
-        description="Tempo de validade do cache de episódios, em segundos (padrão: 30 minutos)",
-    )
-    video_url_cache_ttl_seconds: int = Field(
-        7200,
-        ge=60,
-        description="Tempo de validade do cache de links de vídeo, em segundos (padrão: 2 horas)",
-    )
-    cache_max_size_bytes: int = Field(
-        50 * 1024 * 1024,  # 50 MB
-        ge=1_000_000,
-        description="Tamanho máximo do cache em bytes antes de remover os itens menos usados (padrão: 50 MB)",
-    )
-    # Background refresh configuration
-    background_refresh_enabled: bool = Field(
-        False,
-        description="Atualizar em segundo plano itens vencidos do cache (desativado por padrão)",
-    )
-    background_refresh_threshold_seconds: int = Field(
-        2700,  # 45 minutes
-        ge=60,
-        description="Idade mínima, em segundos, para atualizar itens do cache em segundo plano",
-    )
-    background_refresh_max_workers: int = Field(
-        2,
-        ge=1,
-        le=16,
-        description="Número máximo de tarefas paralelas para atualizar o cache",
+        description="Tempo de validade do cache de episódios, em segundos (padrão: 1800)",
     )
 
 
@@ -277,7 +333,7 @@ class PerformanceSettings(BaseModel):
         15,
         ge=5,
         le=60,
-        description="Tempo limite padrão das solicitações HTTP, em segundos",
+        description="Tempo limite base das buscas HTTP, em segundos (o prazo da busca usa http_timeout × 6)",
     )
     http_pool_connections: int = Field(
         10,
@@ -291,37 +347,18 @@ class PerformanceSettings(BaseModel):
         le=100,
         description="Número máximo de conexões por conjunto",
     )
-    http_retry_attempts: int = Field(
-        3,
-        ge=1,
-        le=5,
-        description="Número de tentativas para solicitações HTTP que falharem",
-    )
 
-    # Cache Settings (additional to existing cache settings)
-    search_cache_ttl: int = Field(
-        300,
-        ge=60,
-        le=1800,
-        description="Validade do cache de resultados de busca, em segundos (padrão: 5 minutos)",
-    )
-    episodes_cache_ttl: int = Field(
-        1800,
-        ge=300,
-        le=3600,
-        description="Validade do cache de listas de episódios, em segundos (padrão: 30 minutos)",
-    )
+    # Canonical cache settings for video URLs and maximum cache size.
     video_url_cache_ttl_seconds: int = Field(
         3600,
-        ge=300,
-        le=86400,
-        description="Validade do cache de links de vídeo, em segundos (padrão: 1 hora)",
+        ge=60,
+        description="Tempo de validade do cache de links de vídeo, em segundos (padrão: 3600)",
     )
     smart_cache_max_size_mb: int = Field(
         100,
-        ge=50,
+        ge=1,
         le=500,
-        description="Tamanho máximo do cache inteligente, em MB",
+        description="Tamanho máximo do cache em memória, em MB (padrão: 100; máximo: 500)",
     )
 
     # Unified Cache Settings
@@ -330,22 +367,12 @@ class PerformanceSettings(BaseModel):
         description="Tipo de cache: memória, disco ou híbrido",
     )
 
-    # Consolidated Cache TTL Settings (replaces duplicate duration_hours fields)
+    # Default TTL for disk/hybrid entries without an explicit TTL.
     default_ttl_hours: int = Field(
         168,
         ge=1,
         le=720,
-        description="Validade padrão do cache, em horas (7 dias; máximo de 30 dias)",
-    )
-    source_ttls: dict[str, int] = Field(
-        default_factory=lambda: {
-            "search": 5,  # 5 minutes for search results
-            "episodes": 30,  # 30 minutes for episode lists
-            "video": 15,  # 15 minutes for video URLs (expire quickly)
-            "manga": 24,  # 24 hours for manga chapters
-            "anilist_meta": 720,  # 30 days for AniList metadata
-        },
-        description="Validade do cache em horas para cada tipo de dado",
+        description="Validade padrão de entradas de cache sem TTL específico, em horas (padrão: 168; máximo de 720)",
     )
 
 
@@ -581,6 +608,12 @@ class AppSettings(BaseModel):
     airing_downloads: AiringDownloadsSettings = AiringDownloadsSettings()  # type: ignore[call-arg]
     updates: UpdateCheckSettings = UpdateCheckSettings()  # type: ignore[call-arg]
     runtime: RuntimeSettings = RuntimeSettings()
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_cache_performance_settings(cls, data: Any) -> Any:
+        """Accept legacy settings.json cache/performance keys and map them."""
+        return migrate_legacy_cache_performance_settings(data)
 
     @property
     def debug_incremental_search(self) -> bool:

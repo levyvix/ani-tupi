@@ -85,13 +85,41 @@ class Repository:
         """Remove cached search results for one query."""
         return self._search_repo.clear_search_cache(query)
 
-    def search_anime(self, query: str, verbose: bool = True):
+    def search_anime(
+        self,
+        query: str,
+        verbose: bool = True,
+        on_partial_results=None,
+        cancel_event=None,
+    ):
         """Search for anime across all registered sources."""
-        return self._search_repo.search_anime(query, verbose)
+        if on_partial_results is None and cancel_event is None:
+            return self._search_repo.search_anime(query, verbose)
+        return self._search_repo.search_anime(
+            query,
+            verbose,
+            on_partial_results=on_partial_results,
+            cancel_event=cancel_event,
+        )
 
-    def search_anime_with_word_limit(self, query: str, word_limit: int, verbose: bool = True):
+    def search_anime_with_word_limit(
+        self,
+        query: str,
+        word_limit: int,
+        verbose: bool = True,
+        on_partial_results=None,
+        cancel_event=None,
+    ):
         """Search anime with a word limit."""
-        return self._search_repo.search_anime_with_word_limit(query, word_limit, verbose)
+        if on_partial_results is None and cancel_event is None:
+            return self._search_repo.search_anime_with_word_limit(query, word_limit, verbose)
+        return self._search_repo.search_anime_with_word_limit(
+            query,
+            word_limit,
+            verbose,
+            on_partial_results=on_partial_results,
+            cancel_event=cancel_event,
+        )
 
     def get_search_metadata(self, search_results: SearchResults | None = None):
         """Get metadata about the last search."""
@@ -316,9 +344,23 @@ class Repository:
         """Build search results."""
         return self._search_repo._build_search_results(query)
 
-    def _search_with_incremental_results(self, query: str, verbose: bool = True) -> None:
+    def _search_with_incremental_results(
+        self,
+        query: str,
+        verbose: bool = True,
+        on_partial_results=None,
+        cancel_event=None,
+    ) -> None:
         """Search with incremental results."""
-        self._search_repo._search_with_incremental_results(query, verbose)
+        if on_partial_results is None and cancel_event is None:
+            self._search_repo._search_with_incremental_results(query, verbose)
+            return
+        self._search_repo._search_with_incremental_results(
+            query,
+            verbose,
+            on_partial_results=on_partial_results,
+            cancel_event=cancel_event,
+        )
 
 
 # Global singleton instance
