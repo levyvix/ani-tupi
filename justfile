@@ -50,6 +50,10 @@ push:
 @test-parallel:
     uv run --locked --with pytest-xdist pytest -n auto
 
+# Run offline performance smoke benchmarks
+@perf-smoke:
+    uv run --locked python scripts/perf_smoke.py
+
 # Run linter
 @lint:
     uv run --locked ruff check .

@@ -170,6 +170,21 @@ A CI continua single-process porque adotar `-n auto` exige incluir
 `pytest-xdist` nas dependências de desenvolvimento (`pyproject.toml`/`uv.lock`)
 e alterar o workflow de testes, incluindo a combinação do relatório de cobertura.
 
+### Benchmarks offline de desempenho
+
+Para medir os caminhos quentes (carregamento de plugins, fan-out de busca, cache,
+episódios e deduplicação) sem rede, Selenium, mpv ou AniList:
+
+```bash
+just perf-smoke
+uv run --locked python scripts/perf_smoke.py --json
+uv run --locked python scripts/perf_smoke.py --check
+```
+
+`--check` valida invariantes funcionais (por exemplo, Selenium não é importado ao
+carregar os plugins), sem thresholds de tempo. Os tempos variam conforme a máquina
+e servem para comparar execuções locais.
+
 ### Git hooks (prek)
 
 O repositório usa [prek](https://github.com/j178/prek), o pre-commit em Rust já
