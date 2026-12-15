@@ -305,6 +305,13 @@ class PerformanceSettings(BaseModel):
         30, gt=0, description="Tempo máximo total da busca progressiva em segundos"
     )
 
+    search_max_workers: int = Field(
+        default_factory=lambda: max(2, min(os.cpu_count() or 4, 8)),
+        ge=1,
+        le=64,
+        description="Número máximo de workers nos executores compartilhados de busca",
+    )
+
     source_cooldown_seconds: int = Field(
         300, ge=0, description="Tempo em segundos para reduzir a prioridade de fontes instáveis"
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,6 +13,7 @@ from models.config import settings
 from models.models import AniListAnime, AnimeTitleResolution, AnimeMetadataEntry
 from services.anilist.client import anilist_client
 from services.anime.metadata_provider import get_metadata_provider
+from services.shared_executors import DISCOVERY_POOL, cancel_shared_futures, submit_shared
 from utils.title_normalization import normalize_search_cache_key
 from utils.cache import get_cache
 from utils.logging import get_logger
@@ -69,12 +70,12 @@ def _calculate_confidence(query: str, candidates: tuple[str, ...]) -> int:
 
 
 def _run_with_timeout(fn, timeout: float):
-    executor = ThreadPoolExecutor(max_workers=1)
+    future = submit_shared(DISCOVERY_POOL, fn)
     try:
-        future = executor.submit(fn)
         return future.result(timeout=timeout)
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+    except FutureTimeoutError:
+        cancel_shared_futures(DISCOVERY_POOL, (future,))
+        raise
 
 
 @dataclass(frozen=True)

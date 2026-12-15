@@ -62,6 +62,15 @@ def reset_repository(monkeypatch):
     Repository.reset_singleton()
 
 
+@pytest.fixture(autouse=True)
+def reset_shared_executors():
+    """Shut down shared search pools so tests never leave worker threads behind."""
+    from services import shared_executors
+
+    yield
+    shared_executors.shutdown_shared_executors(wait=True)
+
+
 @pytest.fixture
 def anilist_http(monkeypatch):
     """Patch the AniList HTTP boundary with a fake transport.

@@ -4,8 +4,7 @@ import time
 import threading
 from collections import defaultdict
 from collections.abc import Callable
-from os import cpu_count
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,6 +17,7 @@ from scrapers.core.search_deadline import (
 )
 from services.repository.search_budget import budget_exhausted, within_search_budget
 from services.repository.source_priority import order_sources, record_source_failure
+from services.shared_executors import SCRAPER_POOL, cancel_shared_futures, submit_shared
 from utils.title_normalization import (
     dedup_signature,
     dedup_signature_fuzzy_key,
@@ -297,9 +297,6 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         if verbose:
             logger.info(f"🔎 Buscando '{query}' em {len(self.sources)} fonte(s)...")
 
-        n_cpu = cpu_count() or 10
-        executor = ThreadPoolExecutor(max_workers=min(len(self.sources), n_cpu))
-        has_pending_sources = False
         timed_out_sources: list[str] = []
         cancelled_sources: list[str] = []
         completed_source_names: list[str] = []
@@ -309,6 +306,9 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         budget = current_search_deadline()
         if budget is not None:
             deadline = min(deadline, budget)
+
+        future_to_source: dict = {}
+        pending: set = set()
 
         def emit_partial_results() -> None:
             if on_partial_results is None:
@@ -342,10 +342,10 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 )
 
         try:
-            future_to_source = {
-                executor.submit(self._search_source, plugin, query, deadline): name
-                for name, plugin in sources
-            }
+            for name, plugin in sources:
+                future_to_source[
+                    submit_shared(SCRAPER_POOL, self._search_source, plugin, query, deadline)
+                ] = name
             pending = set(future_to_source)
             completed = 0
             processed: set = set()
@@ -403,7 +403,6 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
             not_done = pending
             done = set(future_to_source) - not_done
             if not_done:
-                has_pending_sources = True
                 if cancelled:
                     cancelled_sources.extend(future_to_source[future] for future in not_done)
                     if verbose:
@@ -435,7 +434,9 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 if total > 1 and count > 0:
                     logger.info(f"✓ {count} resultado(s) de {total} fonte(s)")
         finally:
-            executor.shutdown(wait=not has_pending_sources, cancel_futures=has_pending_sources)
+            # Cancel only this call's work; retire the pool if late tasks still run
+            # so they cannot occupy shared workers needed by subsequent searches.
+            cancel_shared_futures(SCRAPER_POOL, future_to_source)
 
         return timed_out_sources
 
