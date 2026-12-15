@@ -5,10 +5,12 @@ Used for improving search accuracy and handling title variations.
 """
 
 import re
+from functools import lru_cache
 
 from utils.title_normalization import normalize_title_text
 
 
+@lru_cache(maxsize=4096)
 def normalize_title_for_search(title: str) -> str:
     """Normalize anime title for search operations.
 
@@ -55,6 +57,7 @@ def normalize_title_for_search(title: str) -> str:
     )
 
 
+@lru_cache(maxsize=4096)
 def normalize_title_for_filter(text: str) -> str:
     """Normalize a title for filtering/similarity comparisons.
 

@@ -46,6 +46,14 @@ _PROGRESSIVE_SEARCH_MIN_WORDS = 1
 # selection can interrupt the wait before the search deadline is reached.
 _CANCEL_POLL_INTERVAL = 0.05
 
+# Minimum spacing between intermediate partial-result snapshots. The first
+# results and the final consolidated state always emit immediately; rapid
+# source completions in between coalesce into one snapshot.
+_PARTIAL_RESULTS_MIN_INTERVAL = 0.12
+
+# Clock seam for partial-result throttling (overridable in tests).
+_monotonic = time.monotonic
+
 PartialResultsCallback = Callable[[list[str], dict[str, Any]], None]
 
 
@@ -310,9 +318,23 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         future_to_source: dict = {}
         pending: set = set()
 
-        def emit_partial_results() -> None:
+        last_partial_emit: float | None = None
+        emitted_with_results = False
+
+        def emit_partial_results(*, force: bool = False) -> None:
+            nonlocal last_partial_emit, emitted_with_results
             if on_partial_results is None:
                 return
+            has_results = bool(state.anime_to_urls)
+            now = _monotonic()
+            if not force:
+                previous_emit = last_partial_emit
+                first_results = has_results and not emitted_with_results
+                if previous_emit is not None and not first_results:
+                    if not has_results:
+                        return
+                    if now - previous_emit < _PARTIAL_RESULTS_MIN_INTERVAL:
+                        return
             titles = list(state.anime_to_urls.keys())
             snapshot = self._build_search_results(query, state)
             pending_names = [
@@ -331,6 +353,9 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 "titles_with_sources": snapshot.get_anime_titles_with_sources(),
                 "search_results": snapshot,
             }
+            last_partial_emit = now
+            if has_results:
+                emitted_with_results = True
             try:
                 on_partial_results(titles, metadata)
             except Exception as exc:
@@ -398,7 +423,8 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                         )
                     completed_source_names.append(source)
 
-                emit_partial_results()
+                if pending:
+                    emit_partial_results()
 
             not_done = pending
             done = set(future_to_source) - not_done
@@ -427,6 +453,8 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 logger.warning(
                     "Timeout ao buscar fontes de anime: {}", ", ".join(timed_out_sources)
                 )
+
+            emit_partial_results(force=True)
 
             if verbose:
                 count = len(state.anime_to_urls)
