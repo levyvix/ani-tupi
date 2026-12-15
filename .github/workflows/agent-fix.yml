@@ -3,23 +3,30 @@ name: agent-fix
 on:
   pull_request_review:
     types: [submitted]
+  workflow_run:
+    workflows: ["CI", "Build Test"]
+    types: [completed]
 
 concurrency:
-  group: agent-fix-${{ github.event.pull_request.number }}
+  group: agent-fix-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 permissions:
   contents: read
+  actions: read
 
 env:
   PR: ${{ github.event.pull_request.number }}
   MODEL: opencode-go/deepseek-v4.1-flash
   # ajustável sem editar o arquivo: gh variable set AGENT_MAX_ROUNDS --body 5
   MAX_ROUNDS: ${{ vars.AGENT_MAX_ROUNDS || '3' }}
+  # gh variable set AGENT_MAX_CI_ROUNDS --body 5
+  MAX_CI_ROUNDS: ${{ vars.AGENT_MAX_CI_ROUNDS || '3' }}
 
 jobs:
   fix:
     if: >-
+      github.event_name == 'pull_request_review' &&
       github.event.review.state == 'changes_requested' &&
       startsWith(github.event.pull_request.head.ref, 'bot/issue-')
     runs-on: ubuntu-latest
@@ -98,6 +105,21 @@ jobs:
           )
           opencode run --auto --archived -m "$MODEL" "$PROMPT"
 
+      - name: Rodar pre-commit (prek)
+        if: steps.rounds.outputs.stop != 'true'
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            if uv run --locked prek run --all-files; then
+              break
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "::error::Hooks de pre-commit falharam"
+              exit 1
+            fi
+          done
+          git add -A
+
       - name: Guard de paths
         id: guard
         if: steps.rounds.outputs.stop != 'true'
@@ -146,3 +168,188 @@ jobs:
           gh pr edit "$PR" --remove-label bot:review || true
           gh pr edit "$PR" --remove-label bot:changes || true
           gh pr edit "$PR" --add-label bot:review
+
+  ci_fix:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'bot/issue-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Gerar token do App implementer
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.IMPLEMENTER_PRIVATE_KEY }}
+
+      - name: Resolver PR e validar execução
+        id: gate
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          DATA=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open \
+            --json number,headRefOid --jq '.[0] // empty')
+          if [ -z "$DATA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Sem PR aberto para $HEAD_BRANCH"
+            exit 0
+          fi
+          PR=$(echo "$DATA" | jq -r .number)
+          CURRENT_SHA=$(echo "$DATA" | jq -r .headRefOid)
+          echo "PR=#$PR head_sha=$HEAD_SHA atual=$CURRENT_SHA"
+          if [ "$CURRENT_SHA" != "$HEAD_SHA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Execução desatualizada; o head atual do PR já mudou"
+            exit 0
+          fi
+          echo "$PR" > /tmp/pr-number
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout do branch do PR
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+
+      - name: Configurar Python
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv e opencode
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          pip install uv
+          npm install -g @opencode/cli@2.5.1
+
+      - name: Verificar limite de rodadas
+        id: rounds
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.gate.outputs.pr }}
+        run: |
+          set -euo pipefail
+          git fetch origin master --quiet
+          N=$(git log origin/master..HEAD --format=%s \
+            | grep -c '^fix(ci): corrige falhas do CI' || true)
+          echo "correções de CI neste branch: $N; limite: $MAX_CI_ROUNDS"
+          if [ "$N" -ge "$MAX_CI_ROUNDS" ]; then
+            gh pr comment "$PR" --body "🤖 Limite de $MAX_CI_ROUNDS correções automáticas de CI atingido. Escalando para humano. Ver: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            gh pr edit "$PR" --add-label bot:escalated --remove-label bot:blocked || true
+            echo "stop=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Coletar logs das falhas do CI
+        if: steps.gate.outputs.skip != 'true' && steps.rounds.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : > /tmp/ci-failed.log
+          gh run view "${{ github.event.workflow_run.id }}" --repo "${{ github.repository }}" \
+            --log-failed > /tmp/ci-failed.log 2>&1 || true
+          tail -c 12000 /tmp/ci-failed.log > /tmp/ci-failed-tail.txt
+          echo "Log coletado: $(wc -c < /tmp/ci-failed.log) bytes"
+
+      - name: Corrigir falhas do CI
+        if: steps.gate.outputs.skip != 'true' && steps.rounds.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PR: ${{ steps.gate.outputs.pr }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          PR_INFO=$(gh pr view "$PR" --repo "$REPO" --json title,body \
+            --jq '"Título: \(.title)\n\n\((.body // "")[0:6000])"')
+          PROMPT=$(cat <<EOF
+          Você é o implementador automático do repositório ani-tupi, corrigindo falhas de CI de um PR.
+
+          Leia e siga o AGENTS.md. Regras obrigatórias:
+          - corrija SOMENTE a causa das falhas de CI mostradas abaixo; não refatore amplamente nem adicione funcionalidades
+          - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
+          - não mascare falhas com ignores/labels; corrija a causa raiz
+          - não rode git commit, git push nem gh pr create; o workflow cuida disso
+          - rode os checks relevantes (ruff, pyright, deptry, vulture e pytest) antes de terminar
+          - os hooks de pre-commit (prek) serão executados pelo workflow antes do commit
+
+          PR #$PR:
+          $PR_INFO
+
+          Workflow que falhou: ${{ github.event.workflow_run.name }} (run ${{ github.event.workflow_run.id }})
+          Log das falhas (final):
+          $(cat /tmp/ci-failed-tail.txt 2>/dev/null || echo "(sem log)")
+          EOF
+          )
+          opencode run --auto --archived -m "$MODEL" "$PROMPT"
+
+      - name: Rodar pre-commit (prek)
+        if: steps.gate.outputs.skip != 'true' && steps.rounds.outputs.stop != 'true'
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            if uv run --locked prek run --all-files; then
+              break
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "::error::Hooks de pre-commit falharam após a correção"
+              exit 1
+            fi
+          done
+          git add -A
+
+      - name: Guard de paths
+        if: steps.gate.outputs.skip != 'true' && steps.rounds.outputs.stop != 'true'
+        run: |
+          set -euo pipefail
+          git add -A
+          git diff --cached --name-only > /tmp/changed.txt
+          if [ ! -s /tmp/changed.txt ]; then
+            echo "::error::O agente não alterou nenhum arquivo para corrigir o CI."
+            exit 1
+          fi
+          echo "Arquivos alterados:"; cat /tmp/changed.txt
+          FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/changed.txt || true)
+          if [ -n "$FORBIDDEN" ]; then
+            echo "::error::Arquivos proibidos: $FORBIDDEN"; exit 1
+          fi
+
+      - name: Commit e push
+        if: steps.gate.outputs.skip != 'true' && steps.rounds.outputs.stop != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.gate.outputs.pr }}
+        run: |
+          set -euo pipefail
+          git config user.name "levy-implementer-bot[bot]"
+          git config user.email "6186042+levy-implementer-bot[bot]@users.noreply.github.com"
+          git commit -m "fix(ci): corrige falhas do CI (#$PR)"
+          git push origin "HEAD:${{ github.event.workflow_run.head_branch }}"
+          gh pr edit "$PR" --remove-label bot:blocked || true
+          gh pr comment "$PR" --repo "${{ github.repository }}" \
+            --body "🤖 Falhas do CI corrigidas automaticamente (run ${{ github.run_id }}); aguardando nova execução."
+
+      - name: Escalar falha
+        if: failure() && steps.gate.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          PR=$(cat /tmp/pr-number 2>/dev/null || true)
+          [ -n "$PR" ] || exit 0
+          gh pr comment "$PR" --repo "${{ github.repository }}" \
+            --body "🤖 Não consegui corrigir o CI automaticamente. Ver: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh pr edit "$PR" --repo "${{ github.repository }}" --add-label bot:blocked || true
