@@ -478,6 +478,10 @@ uv add nome-do-pacote
 
 # Adicionar dependência de desenvolvimento
 uv add --dev nome-do-pacote
+
+# Rodar benchmarks offline de performance (sem rede/Selenium/mpv)
+just perf-smoke
+uv run --locked python scripts/perf_smoke.py --json
 ```
 
 ### Publicação PyPI (mantenedores)
