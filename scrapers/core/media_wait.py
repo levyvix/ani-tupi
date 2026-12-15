@@ -6,12 +6,37 @@ soon as it appears instead of paying a fixed sleep, while still enforcing a
 hard deadline when the URL never shows up (bot placeholder).
 """
 
+import importlib
 import re
 import time
 from typing import Any
 
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.common.by import By
+_SELENIUM_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "WebDriverException": ("selenium.common.exceptions", "WebDriverException"),
+    "By": ("selenium.webdriver.common.by", "By"),
+}
+
+
+def _selenium_attr(name: str):
+    """Resolve a Selenium attribute lazily, honoring monkeypatched globals."""
+    if name in globals():
+        return globals()[name]
+    spec = _SELENIUM_LAZY_ATTRS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    try:
+        return getattr(importlib.import_module(module_name), attr_name)
+    except ImportError as exc:
+        from scrapers.core.selenium_driver import raise_selenium_unavailable
+
+        raise_selenium_unavailable(exc)
+
+
+def __getattr__(name: str):
+    """Import Selenium attributes lazily, only when browser polling is used."""
+    return _selenium_attr(name)
+
 
 # The player playlist is the most reliable source: it is what jwplayer will
 # actually play. performance entries and <video>/<source> elements are only a
@@ -74,7 +99,7 @@ def _script_urls(raw: Any, script: str) -> list[str]:
     """Run a URL-collecting script on the current document."""
     try:
         result = raw.execute_script(script)
-    except WebDriverException:
+    except _selenium_attr("WebDriverException"):
         return []
     if not result:
         return []
@@ -103,16 +128,17 @@ def _collect_from_current_document(
     resources.extend(_script_urls(raw, _DOCUMENT_MEDIA_SCRIPT))
     if depth >= max_depth:
         return
+    webdriver_exception = _selenium_attr("WebDriverException")
     try:
-        frames = list(raw.find_elements(By.CSS_SELECTOR, "iframe"))
-    except WebDriverException:
+        frames = list(raw.find_elements(_selenium_attr("By").CSS_SELECTOR, "iframe"))
+    except webdriver_exception:
         return
     for frame in frames:
         if _expired(deadline):
             return
         try:
             raw.switch_to.frame(frame)
-        except WebDriverException:
+        except webdriver_exception:
             continue
         try:
             _collect_from_current_document(
@@ -121,12 +147,12 @@ def _collect_from_current_document(
         finally:
             try:
                 raw.switch_to.parent_frame()
-            except WebDriverException:
+            except webdriver_exception:
                 # A detached frame can leave the context inside it; go back to
                 # the top-level document so the next poll starts clean.
                 try:
                     raw.switch_to.default_content()
-                except WebDriverException:
+                except webdriver_exception:
                     pass
 
 
@@ -150,7 +176,7 @@ def collect_frame_urls(driver: Any, max_depth: int = 1, deadline: float | None =
     resources: list[str] = []
     try:
         raw.switch_to.default_content()
-    except WebDriverException:
+    except _selenium_attr("WebDriverException"):
         return []
     _collect_from_current_document(raw, playlists, resources, 0, max_depth, deadline)
     return playlists + resources

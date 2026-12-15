@@ -1,5 +1,5 @@
-from utils.logging import get_logger
 import base64
+import importlib
 import json
 import re
 import urllib.parse
@@ -8,10 +8,9 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from scrapers.core.media_wait import wait_for_media_url
-from scrapers.core.search_deadline import bounded_timeout
-from scrapers.core.selenium_driver import SeleniumWebDriver
+from models.models import AnimeMetadata, ScrapedEpisodes
 from scrapers.core.blogger_resolver import resolve_blogger_token
+from scrapers.core.search_deadline import bounded_timeout
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
     http_get_with_retry,
@@ -19,9 +18,31 @@ from scrapers.plugins.utils import (
     log_scraper_http_failure,
     store_player_source,
 )
-from models.models import AnimeMetadata, ScrapedEpisodes
+from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "SeleniumWebDriver": ("scrapers.core.selenium_driver", "SeleniumWebDriver"),
+    "wait_for_media_url": ("scrapers.core.media_wait", "wait_for_media_url"),
+}
+
+
+def _resolve_lazy(name: str):
+    """Resolve a lazily imported helper, honoring monkeypatched globals."""
+    if name in globals():
+        return globals()[name]
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    return getattr(importlib.import_module(module_name), attr_name)
+
+
+def __getattr__(name: str):
+    """Import browser/Selenium helpers lazily, only when player extraction runs."""
+    return _resolve_lazy(name)
+
 
 BASE_URL = "https://anroll.cc"
 HEADERS = DEFAULT_HEADERS
@@ -181,9 +202,9 @@ class AnRoll:
         # The real URL is also bound to the requesting User-Agent, so Selenium must
         # use the SAME UA the video player (mpv) will replay it with.
         try:
-            with SeleniumWebDriver(user_agent=HEADERS["User-Agent"]) as driver:
+            with _resolve_lazy("SeleniumWebDriver")(user_agent=HEADERS["User-Agent"]) as driver:
                 driver.driver.get(url)
-                video_url, _ = wait_for_media_url(
+                video_url, _ = _resolve_lazy("wait_for_media_url")(
                     driver,
                     r"(googlevideo\.com|\.m3u8)",
                     timeout=bounded_timeout(10),
