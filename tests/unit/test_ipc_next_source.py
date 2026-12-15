@@ -303,6 +303,8 @@ class TestHistoryAfterSwitch:
     ("source", "total", "expected"), [("anitube", 2, 1), ("local", 2, 0), ("anitube", 1, 0)]
 )
 def test_prefetch_only_once_near_end(socket_path, repository, monkeypatch, source, total, expected):
+    from types import SimpleNamespace
+
     import httpx
     from scrapers.loader import load_plugins
     from models.config import settings
@@ -323,7 +325,10 @@ def test_prefetch_only_once_near_end(socket_path, repository, monkeypatch, sourc
             text="https://api.anivideo.net/videohls.php?d=https://example.com/2.m3u8",
         )
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(
+        "scrapers.plugins.utils.get_shared_http_client",
+        lambda: SimpleNamespace(request=request),
+    )
     context = {
         "anime_title": "Test",
         "episode_number": 1,

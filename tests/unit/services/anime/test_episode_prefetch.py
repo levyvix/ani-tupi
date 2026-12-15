@@ -1,6 +1,6 @@
 """Exercise speculative extraction with an actual source and offline HTTP."""
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 
@@ -20,15 +20,17 @@ def test_prefetch_only_resolves_current_source_and_consumes_once():
         request=httpx.Request("GET", page),
         text=f"https://api.anivideo.net/videohls.php?d={video}",
     )
-    with patch("httpx.request", return_value=response) as get:
+    client = MagicMock()
+    client.request.return_value = response
+    with patch("scrapers.plugins.utils.get_shared_http_client", return_value=client):
         worker = coordinator.prefetch(page, "anitube")
         assert worker
         worker.join(timeout=2)
-        assert get.call_count == 1
+        assert client.request.call_count == 1
         assert coordinator.search_player_from_page(page, "anitube") == [video]
-        assert get.call_count == 1
+        assert client.request.call_count == 1
         assert coordinator.search_player_from_page(page, "anitube") == [video]
-        assert get.call_count == 2
+        assert client.request.call_count == 2
 
 
 def test_prefetch_ignores_local_unknown_and_disabled_sources(monkeypatch):
@@ -55,11 +57,13 @@ def test_direct_stream_defers_alternatives_until_requested(repository, monkeypat
         request=httpx.Request("GET", page),
         text=f"https://api.anivideo.net/videohls.php?d={other}",
     )
-    with patch("httpx.request", return_value=response) as get:
+    client = MagicMock()
+    client.request.return_value = response
+    with patch("scrapers.plugins.utils.get_shared_http_client", return_value=client):
         sources = playback_navigation.build_episode_sources(
             "Title", 1, result, defer_alternatives=True
         )
         assert result.resolve_candidate(*sources[0][:2]) == [direct]
-        get.assert_not_called()
+        client.request.assert_not_called()
         assert result.resolve_candidate(*sources[1][:2]) == [other]
-        get.assert_called_once()
+        client.request.assert_called_once()

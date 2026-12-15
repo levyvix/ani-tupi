@@ -6,8 +6,9 @@ That must be read as "no entry", not as a fatal HTTP failure.
 """
 
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -15,6 +16,15 @@ import pytest
 from services.anilist.client import AniListClient
 
 API_URL = "https://graphql.anilist.co"
+
+
+@contextmanager
+def _patch_http(response: httpx.Response):
+    """Patch the shared HTTP boundary, yielding the mocked Client.request."""
+    client = MagicMock()
+    client.request.return_value = response
+    with patch("scrapers.plugins.utils.get_shared_http_client", return_value=client):
+        yield client.request
 
 
 def _response(status: int, *, json_body=None, text: str | None = None) -> httpx.Response:
@@ -49,7 +59,7 @@ class TestMediaListNotFound:
             "errors": [{"message": "Not Found", "status": 404}],
             "data": {"MediaList": None},
         }
-        with patch("httpx.request", return_value=_response(404, json_body=body)) as mock_request:
+        with _patch_http(_response(404, json_body=body)) as mock_request:
             assert anilist_client.get_media_list_entry(98478) is None
 
         # Guards against a vacuous pass: None must come from the 404 handling,
@@ -62,7 +72,7 @@ class TestMediaListNotFound:
             "errors": [{"message": "Private User", "status": 404}],
             "data": {"MediaList": None},
         }
-        with patch("httpx.request", return_value=_response(404, json_body=body)):
+        with _patch_http(_response(404, json_body=body)):
             assert anilist_client.get_media_list_entry(98478) is None
 
     def test_get_media_list_entry_still_parses_existing_entry(self, anilist_client):
@@ -79,7 +89,7 @@ class TestMediaListNotFound:
                 }
             }
         }
-        with patch("httpx.request", return_value=_response(200, json_body=body)):
+        with _patch_http(_response(200, json_body=body)):
             entry = anilist_client.get_media_list_entry(98478)
 
         assert entry is not None
@@ -103,7 +113,7 @@ class TestMediaListNotFound:
                 }
             }
         }
-        with patch("httpx.request", return_value=_response(200, json_body=body)):
+        with _patch_http(_response(200, json_body=body)):
             entry = anilist_client.get_media_list_entry(98478)
 
         assert entry is not None
@@ -115,31 +125,31 @@ class TestQuery404Handling:
 
     def test_returns_data_on_404_with_graphql_body(self, anilist_client):
         body = {"errors": [{"message": "Not Found"}], "data": {"MediaList": None}}
-        with patch("httpx.request", return_value=_response(404, json_body=body)):
+        with _patch_http(_response(404, json_body=body)):
             assert anilist_client._query("query {}") == {"MediaList": None}
 
     def test_raises_on_404_without_data_key(self, anilist_client):
         """A 404 carrying only errors is a real failure."""
         body = {"errors": [{"message": "Not Found"}]}
-        with patch("httpx.request", return_value=_response(404, json_body=body)):
+        with _patch_http(_response(404, json_body=body)):
             with pytest.raises(Exception, match="GraphQL error"):
                 anilist_client._query("query {}")
 
     def test_propagates_http_error_on_404_with_non_json_body(self, anilist_client):
         """A proxy/captive-portal 404 keeps the informative HTTP error."""
-        with patch("httpx.request", return_value=_response(404, text="<html>nope</html>")):
+        with _patch_http(_response(404, text="<html>nope</html>")):
             with pytest.raises(httpx.HTTPStatusError):
                 anilist_client._query("query {}")
 
     def test_other_client_errors_still_raise(self, anilist_client):
         """400 is not swallowed by the 404 handling."""
-        with patch("httpx.request", return_value=_response(400, json_body={"errors": []})):
+        with _patch_http(_response(400, json_body={"errors": []})):
             with pytest.raises(httpx.HTTPStatusError):
                 anilist_client._query("query {}")
 
     def test_graphql_errors_on_200_still_raise(self, anilist_client):
         """Regression: errors on a successful status remain fatal."""
         body = {"errors": [{"message": "Invalid token"}]}
-        with patch("httpx.request", return_value=_response(200, json_body=body)):
+        with _patch_http(_response(200, json_body=body)):
             with pytest.raises(Exception, match="GraphQL error"):
                 anilist_client._query("query {}")

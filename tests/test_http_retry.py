@@ -1,5 +1,7 @@
 """Tests for the http_*_with_retry helpers in scrapers.plugins.utils."""
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -41,7 +43,7 @@ def no_sleep(monkeypatch):
 
 
 def _patch_request(monkeypatch, responses):
-    """Patch httpx.request to yield the given sequence of responses/exceptions."""
+    """Patch the shared pooled client to yield the response/exception sequence."""
     calls = {"count": 0, "args": []}
     it = iter(responses)
 
@@ -61,7 +63,13 @@ def _patch_request(monkeypatch, responses):
             raise item
         return item
 
-    monkeypatch.setattr(utils.httpx, "request", fake_request)
+    fake_client = SimpleNamespace(request=fake_request)
+    monkeypatch.setattr(utils, "get_shared_http_client", lambda: fake_client)
+    monkeypatch.setattr(
+        utils.httpx,
+        "request",
+        lambda *_args, **_kwargs: pytest.fail("default requests must use the shared client"),
+    )
     return calls
 
 
@@ -271,6 +279,110 @@ def test_non_cloudflare_http_error_stays_debug_only():
     assert logger.debug_messages == ["Example search failed: 403 Forbidden"]
 
 
+def test_default_uses_shared_http_client(monkeypatch):
+    """Calls without a client reuse the process-wide pooled client."""
+    response = _Resp(200)
+    calls = []
+
+    class FakeClient:
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return response
+
+    shared_client = FakeClient()
+    monkeypatch.setattr(utils, "get_shared_http_client", lambda: shared_client)
+    monkeypatch.setattr(
+        utils.httpx,
+        "request",
+        lambda *_args, **_kwargs: pytest.fail("must not open an isolated connection"),
+    )
+
+    result = http_get_with_retry("https://example.test", timeout=15)
+
+    assert result is response
+    assert len(calls) == 1
+    assert calls[0][0] == "GET"
+    assert calls[0][1] == "https://example.test"
+
+
+def test_use_shared_client_false_uses_isolated_request(monkeypatch):
+    """Explicit opt-out bypasses the pool and calls httpx.request directly."""
+    response = _Resp(200)
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return response
+
+    monkeypatch.setattr(
+        utils,
+        "get_shared_http_client",
+        lambda: pytest.fail("opt-out must not acquire the shared client"),
+    )
+    monkeypatch.setattr(utils.httpx, "request", fake_request)
+
+    result = http_get_with_retry("https://example.test", use_shared_client=False)
+
+    assert result is response
+    assert len(calls) == 1
+    assert calls[0][0] == "GET"
+    assert calls[0][1] == "https://example.test"
+
+
+def test_explicit_client_takes_precedence_over_shared_pool(monkeypatch):
+    """Injected client wins over the shared pool."""
+    response = _Resp(200)
+    calls = []
+
+    class InjectedClient:
+        def request(self, method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return response
+
+    monkeypatch.setattr(
+        utils,
+        "get_shared_http_client",
+        lambda: pytest.fail("injected client must not acquire the shared client"),
+    )
+
+    result = http_request_with_retry(
+        "POST",
+        "https://example.test/api",
+        client=InjectedClient(),
+    )
+
+    assert result is response
+    assert calls[0][0] == "POST"
+
+
+def test_shared_client_limits_come_from_settings_performance(monkeypatch):
+    """Pooled client connection limits still follow settings.performance."""
+    captured = {}
+
+    class FakeHttpxClient:
+        def __init__(self, *, limits):
+            captured["limits"] = limits
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(utils, "_shared_http_client", None)
+    monkeypatch.setattr(utils.httpx, "Client", FakeHttpxClient)
+    monkeypatch.setattr(utils.atexit, "register", lambda _callback: None)
+    monkeypatch.setattr(
+        "models.config.settings",
+        SimpleNamespace(
+            performance=SimpleNamespace(http_pool_maxsize=30, http_pool_connections=12)
+        ),
+    )
+
+    client = utils.get_shared_http_client()
+
+    assert isinstance(client, FakeHttpxClient)
+    assert captured["limits"].max_connections == 30
+    assert captured["limits"].max_keepalive_connections == 12
+
+
 # Tests for http_request_with_retry (POST support)
 
 
@@ -326,7 +438,7 @@ def test_get_is_wrapper_around_request(monkeypatch):
 
 
 def _patch_request_for_head(monkeypatch, head_response, fallback_response=None):
-    """Patch httpx.request to handle HEAD attempts and fallback GET."""
+    """Patch the shared pooled client to handle HEAD attempts and fallback GET."""
     calls = {"count": 0, "methods": []}
     it = iter([head_response] + ([fallback_response] if fallback_response else []))
 
@@ -339,7 +451,8 @@ def _patch_request_for_head(monkeypatch, head_response, fallback_response=None):
             raise item
         return item
 
-    monkeypatch.setattr(utils.httpx, "request", fake_request)
+    fake_client = SimpleNamespace(request=fake_request)
+    monkeypatch.setattr(utils, "get_shared_http_client", lambda: fake_client)
     return calls
 
 
