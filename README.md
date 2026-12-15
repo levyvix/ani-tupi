@@ -335,8 +335,10 @@ continua disponível.
 A busca progressiva compartilha um limite de 30 segundos entre tentativas.
 O app dá preferência à última fonte que reproduziu o título com sucesso.
 Fontes com falhas perdem prioridade por cinco minutos e continuam disponíveis
-como alternativas. Ajuste `performance.search_timeout_seconds` e
-`performance.source_cooldown_seconds` em `ani-tupi config`.
+como alternativas. Ajuste `performance.search_timeout_seconds`,
+`performance.source_cooldown_seconds` e `performance.search_max_workers` em
+`ani-tupi config`; o pool compartilhado padrão já é dimensionado para buscas
+simultâneas.
 
 O cache das listas de episódios separa as fontes e vale por 30 minutos.
 Quando o AniList identifica a série como finalizada, a validade passa a 24 horas.

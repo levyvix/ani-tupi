@@ -298,6 +298,18 @@ class PluginSettings(BaseModel):
         return v + sorted(missing)
 
 
+def default_search_max_workers(cpu_count: int | None = None) -> int:
+    """Default shared search pool size, sized for concurrent searches.
+
+    Dual search runs two searches at once and each search may fan out to many
+    sources on the same shared pool. Keep a floor of 16 workers so queued
+    sources are not starved on small machines, and scale up with available CPUs
+    up to a bounded ceiling.
+    """
+    cores = cpu_count if cpu_count is not None else os.cpu_count()
+    return max(16, min((cores or 4) * 2, 32))
+
+
 class PerformanceSettings(BaseModel):
     """Performance optimization settings for scrapers."""
 
@@ -306,10 +318,13 @@ class PerformanceSettings(BaseModel):
     )
 
     search_max_workers: int = Field(
-        default_factory=lambda: max(2, min(os.cpu_count() or 4, 8)),
+        default_factory=default_search_max_workers,
         ge=1,
         le=64,
-        description="Número máximo de workers nos executores compartilhados de busca",
+        description=(
+            "Número máximo de workers no pool compartilhado de busca "
+            "(padrão dimensionado para buscas simultâneas)"
+        ),
     )
 
     source_cooldown_seconds: int = Field(
