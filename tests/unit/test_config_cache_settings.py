@@ -8,7 +8,7 @@ from models.config import AppSettings, load_user_settings_overrides, settings
 from services.core.settings_management_service import SettingsManagementService
 from services.repository.episode_cache import fetch_episode_batches
 from services.repository.player_repository import PlayerRepository
-from services.repository.search_repository import SearchRepository
+from services.repository.search_repository import SearchRepository, _negative_search_cache_key
 from utils import cache as cache_module
 from utils.cache import MemoryCache, create_cache
 from utils.title_normalization import normalize_search_cache_key
@@ -177,3 +177,33 @@ def test_cache_menu_exposes_only_effective_fields():
         "source_ttls",
         "anilist_auto_discover",
     }
+
+
+def test_negative_search_cache_ttl_setting_controls_saved_cache_ttl(monkeypatch):
+    SearchRepository.reset_singleton()
+    repo = SearchRepository()
+    memory_cache = MemoryCache(default_ttl=99999)
+    monkeypatch.setattr(cache_module, "_global_cache", memory_cache)
+    monkeypatch.setattr(settings.cache, "negative_search_cache_ttl_seconds", 77)
+
+    try:
+        repo._save_negative_cache("consulta")
+        key = _negative_search_cache_key("consulta")
+        assert memory_cache._cache[key].ttl == 77
+    finally:
+        SearchRepository.reset_singleton()
+
+
+def test_negative_search_cache_ttl_validation_allows_zero_and_rejects_negative():
+    import pytest
+    from pydantic import ValidationError
+
+    assert (
+        AppSettings.model_validate(
+            {"cache": {"negative_search_cache_ttl_seconds": 0}}
+        ).cache.negative_search_cache_ttl_seconds
+        == 0
+    )
+
+    with pytest.raises(ValidationError):
+        AppSettings.model_validate({"cache": {"negative_search_cache_ttl_seconds": -1}})

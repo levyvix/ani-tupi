@@ -58,6 +58,11 @@ _best_similarity_score_for_reference = best_similarity_score_for_reference
 logger = get_logger(__name__)
 
 
+def _normalize_query_key(query: str) -> str:
+    """Normalize a candidate query for per-invocation deduplication."""
+    return (query or "").strip().casefold()
+
+
 def search_anime_flow(args):
     """Flow for searching and selecting an anime with progressive search support.
 
@@ -90,10 +95,24 @@ def search_anime_flow(args):
     source = None
     search_query_used = query
     fallback_resolution = resolution
+    attempted_queries: set[str] = set()
+    attempted_results: dict[str, ContextualSearchResults] = {}
+
+    def remember_attempt(
+        candidate_query: str, results: ContextualSearchResults | None = None
+    ) -> str:
+        key = _normalize_query_key(candidate_query)
+        if key:
+            attempted_queries.add(key)
+            if results is not None:
+                attempted_results[key] = results
+        return key
 
     if resolution:
         official_title = resolution.resolved_title.strip()
         dual_results = search_queries.run_dual_contextual_search(query, official_title)
+        remember_attempt(query, dual_results.user_results)
+        remember_attempt(official_title, dual_results.official_results)
         selection = search_incremental._select_from_dual_search_results(dual_results)
         if selection.was_cancelled:
             return None, None, None
@@ -112,14 +131,19 @@ def search_anime_flow(args):
             selected_search_results = cache_results
             break
 
-        partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
-        contextual_results = search_queries.contextual_incremental_search(
-            candidate_query,
-            reference_title=resolution.resolved_title if resolution else candidate_query,
-            on_partial_results=partial_chooser.on_partial_results,
-            cancel_event=partial_chooser.cancel_event,
-        )
-        search_result = partial_chooser.selection
+        query_key = remember_attempt(candidate_query)
+        contextual_results = attempted_results.get(query_key)
+        search_result = None
+        if contextual_results is None:
+            partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
+            contextual_results = search_queries.contextual_incremental_search(
+                candidate_query,
+                reference_title=resolution.resolved_title if resolution else candidate_query,
+                on_partial_results=partial_chooser.on_partial_results,
+                cancel_event=partial_chooser.cancel_event,
+            )
+            attempted_results[query_key] = contextual_results
+            search_result = partial_chooser.selection
         if search_result is None:
             search_result = search_incremental._select_from_manual_search_results(
                 contextual_results, candidate_query, args
@@ -138,15 +162,12 @@ def search_anime_flow(args):
             query, fallback_resolution
         )
 
-        # Skip only the original query because it was already tried above.
-        fallback_candidates = [
-            candidate_query
-            for candidate_query in search_candidates
-            if candidate_query.strip().casefold() != query.strip().casefold()
-        ]
-
-        for candidate_query in fallback_candidates:
-            if fallback_resolution:
+        for candidate_query in search_candidates:
+            # Queries already searched in the dual search or main loop still
+            # get a cache check so a resolved-title cache hit is not lost, but
+            # they must not fan out to scrapers again.
+            already_attempted = _normalize_query_key(candidate_query) in attempted_queries
+            if fallback_resolution and not already_attempted:
                 logger.info(
                     f"🔎 Tentando novamente com título resolvido via {fallback_resolution.provider}: "
                     f"{candidate_query}"
@@ -160,16 +181,24 @@ def search_anime_flow(args):
                 selected_search_results = cache_results
                 break
 
-            partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
-            contextual_results = search_queries.contextual_incremental_search(
-                candidate_query,
-                reference_title=fallback_resolution.resolved_title
-                if fallback_resolution
-                else candidate_query,
-                on_partial_results=partial_chooser.on_partial_results,
-                cancel_event=partial_chooser.cancel_event,
-            )
-            search_result = partial_chooser.selection
+            if already_attempted:
+                continue
+
+            query_key = remember_attempt(candidate_query)
+            contextual_results = attempted_results.get(query_key)
+            search_result = None
+            if contextual_results is None:
+                partial_chooser = PartialSearchChooser(query=candidate_query, ui=ui_bridge)
+                contextual_results = search_queries.contextual_incremental_search(
+                    candidate_query,
+                    reference_title=fallback_resolution.resolved_title
+                    if fallback_resolution
+                    else candidate_query,
+                    on_partial_results=partial_chooser.on_partial_results,
+                    cancel_event=partial_chooser.cancel_event,
+                )
+                attempted_results[query_key] = contextual_results
+                search_result = partial_chooser.selection
             if search_result is None:
                 search_result = search_incremental._select_from_manual_search_results(
                     contextual_results,

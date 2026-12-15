@@ -215,6 +215,14 @@ class CacheSettings(BaseModel):
         ge=60,
         description="Tempo de validade do cache de buscas, em segundos (padrão: 3600; também define o TTL padrão do cache em memória)",
     )
+    negative_search_cache_ttl_seconds: int = Field(
+        300,
+        ge=0,
+        description=(
+            "Tempo de validade do cache de buscas sem resultados, em segundos "
+            "(padrão: 300; 0 desativa o cache negativo)"
+        ),
+    )
     episodes_cache_ttl_seconds: int = Field(
         1800,
         ge=60,
