@@ -186,10 +186,10 @@ jobs:
           - remova todos os marcadores de conflito (<<<<<<<, =======, >>>>>>>)
           - rode \`uv run --locked ruff check .\` e os testes relevantes; ajuste só o necessário
           - não rode git commit, git push nem gh pr create; o workflow cuida disso
-          - não edite .github/, install*.py, LICENSE ou NOTICE
+          - não edite .github/, pyproject.toml, uv.lock, install*.py, LICENSE ou NOTICE
 
           PR #$PR:
-          $(gh pr view "$PR" --repo "${{ github.repository }}" --json title,body --jq '"Título: \(.title)\n\n\(.body)"' | head -c 6000)
+          $(gh pr view "$PR" --repo "${{ github.repository }}" --json title,body --jq '"Título: \(.title)\n\n\((.body // "")[0:6000])"')
           EOF
           )
           opencode run --auto --archived -m "$MODEL" "$PROMPT"
@@ -203,17 +203,17 @@ jobs:
           HEAD_REF: ${{ steps.check.outputs.head }}
         run: |
           set -euo pipefail
-          if git ls-files -u | grep -q .; then
-            echo "::error::Ainda há arquivos em conflito"
-            git diff --name-only --diff-filter=U
-            exit 1
-          fi
           : > /tmp/touched.txt
           if [ -f /tmp/conflicts.txt ]; then
             cat /tmp/conflicts.txt >> /tmp/touched.txt
           fi
           git diff --name-only >> /tmp/touched.txt
           git ls-files --others --exclude-standard >> /tmp/touched.txt
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git diff --cached --name-only MERGE_HEAD >> /tmp/touched.txt
+          else
+            git diff --cached --name-only >> /tmp/touched.txt
+          fi
           sort -u /tmp/touched.txt -o /tmp/touched.txt
           echo "Arquivos tocados na resolução:"; cat /tmp/touched.txt
           FORBIDDEN=$(grep -E '^(\.github/|pyproject\.toml$|uv\.lock$|install.*\.py$|LICENSE$|NOTICE$)' /tmp/touched.txt || true)
@@ -230,6 +230,12 @@ jobs:
           done < /tmp/touched.txt
           if [ -s /tmp/touched.txt ]; then
             git add -A
+          fi
+          UNMERGED=$(git ls-files -u)
+          if [ -n "$UNMERGED" ]; then
+            echo "::error::Ainda há arquivos em conflito"
+            echo "$UNMERGED"
+            exit 1
           fi
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git add -A
