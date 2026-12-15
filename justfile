@@ -46,6 +46,10 @@ push:
 @test:
     uv run --locked pytest
 
+# Run tests in parallel (fetches pytest-xdist on demand; CI remains single-process)
+@test-parallel:
+    uv run --locked --with pytest-xdist pytest -n auto
+
 # Run linter
 @lint:
     uv run --locked ruff check .
