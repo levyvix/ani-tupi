@@ -5,6 +5,7 @@ currently in use. Consumers depend on the protocol via ``get_metadata_provider``
 so swapping the vendor only replaces the implementation class.
 """
 
+from contextvars import ContextVar
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlencode
 
@@ -24,6 +25,25 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+# Tracks whether the most recent Tenrai call failed transiently (timeout/HTTP
+# error/unexpected payload) rather than cleanly returning no matches. It is a
+# ContextVar so concurrent title resolutions on worker threads stay isolated.
+_last_search_transient_failure: ContextVar[bool | None] = ContextVar(
+    "tenrai_metadata_search_transient_failure", default=None
+)
+
+
+def reset_last_search_status() -> None:
+    """Clear the transient-failure marker before invoking a metadata provider."""
+    _last_search_transient_failure.set(None)
+
+
+def consume_last_search_status() -> bool | None:
+    """Return and clear the transient-failure marker for the current context."""
+    status = _last_search_transient_failure.get()
+    _last_search_transient_failure.set(None)
+    return status
 
 
 @runtime_checkable
@@ -55,6 +75,11 @@ class TenraiMetadataProvider:
 
     def search_anime(self, query: str, limit: int = 5) -> list[AnimeMetadataEntry]:
         """Search anime titles on the provider and return parsed entries."""
+        entries, transient_failure = self._search_anime(query, limit)
+        _last_search_transient_failure.set(transient_failure)
+        return entries
+
+    def _search_anime(self, query: str, limit: int) -> tuple[list[AnimeMetadataEntry], bool]:
         url = f"{self.base_url}/anime"
         params = {"q": query, "limit": limit}
         full_url = f"{url}?{urlencode(params)}"
@@ -69,10 +94,10 @@ class TenraiMetadataProvider:
             data = response.json()
         except httpx.HTTPStatusError as e:
             logger.warning(f"Tenrai API error: {e.response.status_code} for '{query}'")
-            return []
+            return [], True
         except httpx.TimeoutException:
             logger.warning(f"Tenrai API timeout for '{query}'")
-            return []
+            return [], True
         except Exception as exc:
             logger.warning(
                 "Tenrai API request failed for '%s': %r",
@@ -80,17 +105,22 @@ class TenraiMetadataProvider:
                 exc,
                 exc_info=True,
             )
-            return []
+            return [], True
 
+        if not isinstance(data, dict):
+            logger.warning("Tenrai API returned a non-object payload for '%s'", query)
+            return [], True
         raw_items = data.get("data")
-        if raw_items is None:
+        if not isinstance(raw_items, list):
             logger.warning(f"Tenrai API resposta inesperada. Keys: {list(data.keys())}")
-            return []
+            return [], True
         results: list[AnimeMetadataEntry] = []
+        invalid_items = False
         for item in raw_items:
             try:
                 results.append(AnimeMetadataEntry.model_validate(item))
             except (ValidationError, TypeError, ValueError) as exc:
+                invalid_items = True
                 logger.warning(
                     "Skipping invalid Tenrai metadata item for '%s': %r",
                     query,
@@ -98,7 +128,7 @@ class TenraiMetadataProvider:
                     exc_info=True,
                 )
                 continue
-        return results
+        return results, invalid_items and not results
 
 
 _provider: AnimeMetadataProvider = TenraiMetadataProvider()

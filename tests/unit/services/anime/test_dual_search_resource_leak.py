@@ -9,6 +9,7 @@ per-invocation repository state isolated.
 from __future__ import annotations
 
 import os
+from concurrent.futures import Future
 from contextlib import nullcontext
 from threading import Event, Thread, current_thread
 from time import monotonic
@@ -288,3 +289,23 @@ def test_dual_search_forwards_ready_search_results(monkeypatch):
     assert isinstance(dual.official_results.search_results, SearchResults)
     assert dual.user_results.search_results.get_sources_for_title("Alpha Anime")
     assert dual.official_results.search_results.get_sources_for_title("Beta Anime")
+
+
+def test_collect_dual_contextual_results_requires_single_user_source():
+    """The reusable collector validates its user future/results contract."""
+    official = Future()
+    official.set_result(_contextual("official"))
+    with pytest.raises(ValueError, match="exactly one"):
+        search_mod.collect_dual_contextual_results(
+            "user",
+            "official",
+            official_future=official,
+        )
+    with pytest.raises(ValueError, match="exactly one"):
+        search_mod.collect_dual_contextual_results(
+            "user",
+            "official",
+            user_future=official,
+            user_results=_contextual("user"),
+            official_future=official,
+        )

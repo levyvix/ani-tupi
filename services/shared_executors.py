@@ -15,6 +15,7 @@ __all__ = [
     "DISCOVERY_POOL",
     "DUAL_POOL",
     "SCRAPER_POOL",
+    "TITLE_RESOLUTION_POOL",
     "cancel_shared_futures",
     "get_shared_executor",
     "retire_shared_executor",
@@ -25,8 +26,10 @@ __all__ = [
 SCRAPER_POOL = "scrapers"
 DISCOVERY_POOL = "discovery"
 DUAL_POOL = "dual-search"
+TITLE_RESOLUTION_POOL = "title-resolution"
 
 _DISCOVERY_MAX_WORKERS = 2
+_TITLE_RESOLUTION_MIN_WORKERS = 4
 
 _executors: dict[str, ThreadPoolExecutor] = {}
 _retired_executors: weakref.WeakSet[ThreadPoolExecutor] = weakref.WeakSet()
@@ -48,12 +51,21 @@ def _pool_max_workers(pool: str) -> int:
         # Dual search always needs room for both concurrent queries even when the
         # global search pool is configured very small.
         return max(2, configured)
+    if pool == TITLE_RESOLUTION_POOL:
+        # Resolutions run their providers concurrently, and searches may overlap,
+        # so keep enough workers to avoid nested starvation on a tiny global pool.
+        return max(_TITLE_RESOLUTION_MIN_WORKERS, configured)
     return configured
 
 
 def _create_executor(pool: str) -> ThreadPoolExecutor:
-    # Preserve the historical ``dual-search`` thread name for observability.
-    prefix = DUAL_POOL if pool == DUAL_POOL else f"ani-tupi-{pool}"
+    # Preserve the historical thread names for observability.
+    if pool == DUAL_POOL:
+        prefix = DUAL_POOL
+    elif pool == TITLE_RESOLUTION_POOL:
+        prefix = TITLE_RESOLUTION_POOL
+    else:
+        prefix = f"ani-tupi-{pool}"
     return ThreadPoolExecutor(
         max_workers=_pool_max_workers(pool),
         thread_name_prefix=prefix,

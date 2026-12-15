@@ -256,6 +256,14 @@ class SearchSettings(BaseModel):
         ge=60,
         description="Validade do cache de títulos de anime encontrados, em segundos",
     )
+    title_resolution_negative_cache_ttl_seconds: int = Field(
+        5 * 60,
+        ge=0,
+        description=(
+            "Validade do cache de buscas de título sem resultado confirmado, em segundos "
+            "(0 desativa o cache negativo)"
+        ),
+    )
     title_resolution_min_confidence: int = Field(
         75,
         ge=0,

@@ -334,3 +334,99 @@ def test_dual_pool_keeps_two_workers_when_global_pool_is_tiny(monkeypatch):
 
     assert dual._max_workers == 2
     assert discovery._max_workers == 1
+
+
+def test_title_resolution_pool_keeps_provider_capacity_when_global_pool_is_tiny(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+
+    pool = shared_executors.get_shared_executor(shared_executors.TITLE_RESOLUTION_POOL)
+
+    assert pool._max_workers >= 4
+    assert pool._thread_name_prefix == "title-resolution"
+
+
+def test_title_resolution_timeout_retires_pool_and_next_resolution_reuses_clean_pool(monkeypatch):
+    from models.models import AnimeTitleResolution
+    from services.anime.title_resolution import AnimeTitleResolver
+
+    class FakeCache:
+        def get(self, _key):
+            return None
+
+        def set(self, _key, _value, ttl=None):
+            pass
+
+    class BlockingProvider:
+        name = "blocking"
+
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+            self.finished = Event()
+
+        def resolve(self, _query):
+            self.started.set()
+            try:
+                self.release.wait(timeout=2)
+                return None
+            finally:
+                self.finished.set()
+
+    class StaticProvider:
+        name = "static"
+
+        def resolve(self, _query):
+            return AnimeTitleResolution(
+                original_query="fresh",
+                resolved_title="Fresh anime",
+                provider="static",
+                confidence=90,
+                aliases=("Fresh anime",),
+            )
+
+    monkeypatch.setattr(
+        "services.anime.title_resolution.settings.search.title_resolution_timeout_seconds",
+        0.05,
+    )
+    old_pool = shared_executors.get_shared_executor(shared_executors.TITLE_RESOLUTION_POOL)
+    provider = BlockingProvider()
+    try:
+        assert AnimeTitleResolver(providers=[provider], cache=FakeCache()).resolve("slow") is None
+        assert provider.started.wait(timeout=1)
+        assert (
+            shared_executors.get_shared_executor(shared_executors.TITLE_RESOLUTION_POOL)
+            is not old_pool
+        )
+
+        began = monotonic()
+        assert (
+            AnimeTitleResolver(providers=[StaticProvider()], cache=FakeCache())
+            .resolve("fresh")
+            .resolved_title
+            == "Fresh anime"
+        )
+        assert monotonic() - began < 0.5
+    finally:
+        provider.release.set()
+        assert provider.finished.wait(timeout=1)
+
+
+def test_title_resolution_provider_error_reuses_healthy_pool(monkeypatch):
+    from services.anime.title_resolution import AnimeTitleResolver
+
+    class FakeCache:
+        def get(self, _key):
+            return None
+
+        def set(self, _key, _value, ttl=None):
+            pass
+
+    class FailingProvider:
+        name = "failing"
+
+        def resolve(self, _query):
+            raise RuntimeError("provider down")
+
+    pool = shared_executors.get_shared_executor(shared_executors.TITLE_RESOLUTION_POOL)
+    assert AnimeTitleResolver(providers=[FailingProvider()], cache=FakeCache()).resolve("q") is None
+    assert shared_executors.get_shared_executor(shared_executors.TITLE_RESOLUTION_POOL) is pool

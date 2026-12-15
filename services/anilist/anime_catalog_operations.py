@@ -1,5 +1,7 @@
 """Catalog, search, status and progress operations for the AniList client."""
 
+from contextvars import ContextVar
+
 from pydantic import ValidationError
 
 from models.models import (
@@ -11,9 +13,31 @@ from models.models import (
 from services.anilist.client_protocol import ClientOperationsRequired
 from utils.logging import get_logger
 
-__all__ = ["AnimeCatalogOperationsMixin"]
+__all__ = [
+    "AnimeCatalogOperationsMixin",
+    "consume_anilist_search_status",
+    "reset_anilist_search_status",
+]
 
 logger = get_logger(__name__)
+
+# Tracks whether the most recent AniList search response was malformed/transient
+# rather than a clean empty result. Context-scoped for concurrent resolutions.
+_anilist_search_transient_failure: ContextVar[bool | None] = ContextVar(
+    "anilist_search_transient_failure", default=None
+)
+
+
+def reset_anilist_search_status() -> None:
+    """Clear the transient-failure marker before invoking AniList search."""
+    _anilist_search_transient_failure.set(None)
+
+
+def consume_anilist_search_status() -> bool | None:
+    """Return and clear the transient-failure marker for the current context."""
+    status = _anilist_search_transient_failure.get()
+    _anilist_search_transient_failure.set(None)
+    return status
 
 
 class AnimeCatalogOperationsMixin(ClientOperationsRequired):  # type: ignore[misc]
@@ -268,9 +292,24 @@ class AnimeCatalogOperationsMixin(ClientOperationsRequired):  # type: ignore[mis
 
         try:
             result = self._query(query, variables)
-            media_list = result["Page"]["media"] if result else []
-            return [AniListAnime.model_validate(item) for item in media_list]
-        except (KeyError, TypeError, ValidationError):
+            if result is None:
+                logger.warning("AniList search returned no data for '%s'", query_text)
+                _anilist_search_transient_failure.set(True)
+                return []
+            media_list = result["Page"]["media"]
+            if not isinstance(media_list, list):
+                raise TypeError("AniList search media payload is not a list")
+            validated = [AniListAnime.model_validate(item) for item in media_list]
+            _anilist_search_transient_failure.set(False)
+            return validated
+        except (KeyError, TypeError, ValidationError) as exc:
+            logger.warning(
+                "AniList search returned malformed payload for '%s': %r",
+                query_text,
+                exc,
+                exc_info=True,
+            )
+            _anilist_search_transient_failure.set(True)
             return []
 
     def get_anime_by_id(self, anime_id: int) -> AniListAnime | None:
