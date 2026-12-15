@@ -24,7 +24,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from threading import Event
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -37,7 +38,7 @@ _ISOLATED_ENV_KEYS = (
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
 )
-_SLOW_SOURCE_DELAY_SECONDS = 0.05
+_FAKE_SOURCE_WAIT_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -68,39 +69,44 @@ class FakeAnime:
 
 @dataclass
 class FakeSearchPlugin:
-    """In-process search plugin with optional artificial latency."""
+    """In-process search plugin optionally gated by a coordination event."""
 
     name: str
-    delay_s: float = 0.0
     results: tuple[FakeAnime, ...] = ()
+    wait_event: Event | None = None
+    wait_timeout_s: float = _FAKE_SOURCE_WAIT_TIMEOUT_SECONDS
     queries: list[str] = field(default_factory=list)
 
     def search_anime(self, query: str) -> list[FakeAnime]:
         self.queries.append(query)
-        if self.delay_s:
-            time.sleep(self.delay_s)
+        if self.wait_event is not None:
+            self.wait_event.wait(timeout=self.wait_timeout_s)
         return list(self.results)
 
 
 @dataclass
 class FakeEpisodePlugin:
-    """In-process episode plugin with optional artificial latency."""
+    """In-process episode plugin optionally coordinated with events."""
 
     name: str
     episode_count: int = 3
-    delay_s: float = 0.0
+    wait_event: Event | None = None
+    signal_event: Event | None = None
+    wait_timeout_s: float = _FAKE_SOURCE_WAIT_TIMEOUT_SECONDS
     calls: int = 0
 
     def search_episodes(self, anime: str, url: str, params: dict | None) -> list[Any]:
         self.calls += 1
-        if self.delay_s:
-            time.sleep(self.delay_s)
+        if self.wait_event is not None:
+            self.wait_event.wait(timeout=self.wait_timeout_s)
         from models.anime import ScrapedEpisodes
 
         titles = [f"Episódio {index}" for index in range(1, self.episode_count + 1)]
         urls = [
             f"https://{self.name}.example/{index}" for index in range(1, self.episode_count + 1)
         ]
+        if self.signal_event is not None:
+            self.signal_event.set()
         return [ScrapedEpisodes(titles=titles, urls=urls, source=self.name)]
 
 
@@ -108,14 +114,6 @@ def elapsed_ms(start: float, end: float | None = None) -> float:
     """Return elapsed milliseconds between two ``perf_counter`` timestamps."""
     finish = time.perf_counter() if end is None else end
     return (finish - start) * 1000.0
-
-
-def timed(name: str, fn: Callable[[], Any]) -> tuple[Any, BenchmarkResult]:
-    """Run ``fn`` and return its value plus a benchmark result."""
-    start = time.perf_counter()
-    value = fn()
-    result = BenchmarkResult(name=name, duration_ms=elapsed_ms(start))
-    return value, result
 
 
 def synthetic_titles() -> list[str]:
@@ -219,12 +217,17 @@ def run_cli_help(timeout: float = 30.0) -> BenchmarkResult:
     )
 
 
-def run_search_fanout(slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS) -> BenchmarkResult:
-    """Measure synthetic search fan-out and time to first partial result."""
+def run_search_fanout() -> BenchmarkResult:
+    """Measure synthetic search fan-out and time to first partial result.
+
+    The slow fake source stays blocked on ``release_slow`` until the partial
+    callback has observed the fast source, making the ordering deterministic.
+    """
     from services.repository.search_repository import SearchRepository
 
     SearchRepository.reset_singleton()
     repo = SearchRepository()
+    release_slow = Event()
     fast = FakeSearchPlugin(
         name="fast",
         results=(
@@ -237,7 +240,6 @@ def run_search_fanout(slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS) -> Bench
     )
     slow = FakeSearchPlugin(
         name="slow",
-        delay_s=slow_delay_s,
         results=(
             FakeAnime(
                 title="Slow Show",
@@ -245,6 +247,7 @@ def run_search_fanout(slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS) -> Bench
                 source="slow",
             ),
         ),
+        wait_event=release_slow,
     )
     repo.register(fast)
     repo.register(slow)
@@ -253,6 +256,8 @@ def run_search_fanout(slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS) -> Bench
 
     def on_partial(titles: list[str], metadata: dict[str, Any]) -> None:
         partial_times.append((elapsed_ms(started), list(titles)))
+        if "Fast Show" in titles:
+            release_slow.set()
 
     try:
         with isolated_memory_cache():
@@ -277,6 +282,7 @@ def run_search_fanout(slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS) -> Bench
         }
         return BenchmarkResult(name="search_fanout", duration_ms=total_ms, details=details)
     finally:
+        release_slow.set()
         SearchRepository.reset_singleton()
 
 
@@ -352,16 +358,15 @@ def run_empty_query_cache() -> BenchmarkResult:
         SearchRepository.reset_singleton()
 
 
-def run_episode_loading(
-    slow_delay_s: float = _SLOW_SOURCE_DELAY_SECONDS,
-) -> list[BenchmarkResult]:
-    """Measure offline episode loading from one fast and one slow fake source."""
+def run_episode_loading() -> list[BenchmarkResult]:
+    """Measure offline episode loading from fast and event-gated fake sources."""
     from services.repository.episode_repository import EpisodeRepository
 
     EpisodeRepository.reset_singleton()
     repo = EpisodeRepository()
-    fast = FakeEpisodePlugin(name="fast-ep")
-    slow = FakeEpisodePlugin(name="slow-ep", delay_s=slow_delay_s)
+    fast_done = Event()
+    fast = FakeEpisodePlugin(name="fast-ep", signal_event=fast_done)
+    slow = FakeEpisodePlugin(name="slow-ep", wait_event=fast_done)
     repo.set_sources({"fast-ep": fast, "slow-ep": slow})
     episode_count = fast.episode_count
     try:

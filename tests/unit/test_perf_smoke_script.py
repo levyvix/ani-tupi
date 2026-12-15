@@ -129,16 +129,30 @@ def test_elapsed_ms_uses_explicit_timestamps():
     assert perf_smoke.elapsed_ms(1.0, 1.25) == pytest.approx(250.0)
 
 
-def test_timed_returns_value_and_duration(monkeypatch):
-    timestamps = iter([10.0, 10.125])
-    monkeypatch.setattr(perf_smoke.time, "perf_counter", lambda: next(timestamps))
+def test_fake_episode_plugin_signals_after_search():
+    from threading import Event
 
-    value, result = perf_smoke.timed("sample", lambda: 42)
+    done = Event()
+    gated = Event()
+    plugin = perf_smoke.FakeEpisodePlugin(
+        "fake-ep",
+        episode_count=1,
+        wait_event=done,
+        signal_event=gated,
+    )
+    done.set()
 
-    assert value == 42
-    assert result.name == "sample"
-    assert result.duration_ms == pytest.approx(125.0)
-    assert result.details == {}
+    batches = plugin.search_episodes("Show", "https://example.test/show", None)
+
+    assert len(batches) == 1
+    assert gated.is_set()
+
+
+def test_selenium_loaded_detects_imported_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "selenium", object())
+    monkeypatch.setitem(sys.modules, "selenium.webdriver", object())
+
+    assert perf_smoke.selenium_loaded() is True
 
 
 def test_synthetic_titles_are_deterministic():
@@ -265,3 +279,109 @@ def test_main_check_accepts_valid_results(monkeypatch, capsys):
 
     assert perf_smoke.main(["--check"]) == 0
     assert "Invariants: OK" in capsys.readouterr().out
+
+
+def test_run_plugin_load_registers_real_plugins(monkeypatch):
+    monkeypatch.setattr(perf_smoke, "selenium_loaded", lambda: False)
+
+    result = perf_smoke.run_plugin_load()
+
+    assert result.name == "plugin_load"
+    assert result.duration_ms >= 0
+    assert result.details["discovered_plugins"] >= result.details["registered_plugins"] > 0
+    assert result.details["selenium_imported"] is False
+
+
+def test_run_cli_help_runs_main_help():
+    result = perf_smoke.run_cli_help(timeout=15)
+
+    assert result.name == "cli_help"
+    assert result.duration_ms >= 0
+    assert result.details == {"returncode": 0, "ok": True}
+
+
+def test_run_search_fanout_is_coordinated_and_deterministic():
+    result = perf_smoke.run_search_fanout()
+
+    assert result.name == "search_fanout"
+    assert result.duration_ms >= 0
+    assert result.details["fast_before_slow"] is True
+    assert result.details["first_partial_titles"] == ["Fast Show"]
+    assert result.details["first_partial_ms"] is not None
+    assert result.details["result_count"] == 2
+    assert set(result.details["result_titles"]) == {"Fast Show", "Slow Show"}
+    assert set(result.details["completed_sources"]) == {"fast", "slow"}
+
+
+def test_run_search_cache_and_empty_query_results():
+    cached = perf_smoke.run_search_cache()
+    empty = perf_smoke.run_empty_query_cache()
+
+    assert cached.name == "search_cache"
+    assert cached.details["cache_hit"] is True
+    assert cached.details["first_result_count"] == 1
+    assert cached.details["cached_result_count"] == 1
+    assert cached.details["plugin_calls_after_first_search"] == 1
+    assert cached.details["plugin_calls_after_cache_hit"] == 1
+
+    assert empty.name == "search_empty_cache"
+    assert empty.details["result_count"] == 0
+    assert empty.details["plugin_calls_after_first_search"] >= 1
+    assert (
+        empty.details["plugin_calls_after_repeat"]
+        >= empty.details["plugin_calls_after_first_search"]
+    )
+
+
+def test_run_episode_loading_uses_sources():
+    results = perf_smoke.run_episode_loading()
+
+    by_name = {result.name: result for result in results}
+    assert set(by_name) == {"episode_single", "episode_fanout"}
+    assert by_name["episode_single"].details == {
+        "expected_episodes": 3,
+        "loaded_episodes": 3,
+    }
+    assert by_name["episode_fanout"].details == {
+        "expected_episodes": 3,
+        "loaded_episodes": 3,
+        "sources_loaded": 2,
+    }
+
+
+def test_run_dedup_benchmarks_reports_synthetic_counts():
+    results = perf_smoke.run_dedup_benchmarks()
+
+    by_name = {result.name: result for result in results}
+    assert set(by_name) == {
+        "title_normalize",
+        "dedup_signature",
+        "repository_dedup",
+    }
+    assert by_name["title_normalize"].details == {"titles": 200, "passes": 10}
+    assert by_name["dedup_signature"].details["unique_signatures"] > 0
+    assert by_name["repository_dedup"].details["input_titles"] == 200
+    assert by_name["repository_dedup"].details["unique_entries"] > 0
+    for result in results:
+        assert result.duration_ms >= 0
+
+
+def test_collect_results_runs_all_benchmarks(monkeypatch):
+    monkeypatch.setattr(perf_smoke, "selenium_loaded", lambda: False)
+
+    results = perf_smoke.collect_results()
+
+    names = [result.name for result in results]
+    assert names == [
+        "plugin_load",
+        "cli_help",
+        "search_fanout",
+        "search_cache",
+        "search_empty_cache",
+        "episode_single",
+        "episode_fanout",
+        "title_normalize",
+        "dedup_signature",
+        "repository_dedup",
+    ]
+    assert perf_smoke.validate_invariants(results) == []
