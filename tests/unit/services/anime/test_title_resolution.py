@@ -1546,3 +1546,31 @@ def test_anime_title_resolver_does_not_negative_cache_malformed_tenrai_payload(p
     ):
         assert resolver.resolve("unknown title") is None
     assert cache.data == {}
+
+
+def test_anime_title_resolver_uses_valid_items_in_mixed_tenrai_payload():
+    """A mixed valid+invalid Tenrai payload must still resolve with the valid entry."""
+    from services.anime.title_resolution import TenraiTitleResolver
+
+    response = Mock()
+    response.json.return_value = {
+        "data": [
+            {"mal_id": "not-an-int"},
+            {"mal_id": 1, "title": "Naruto", "title_english": "Naruto"},
+        ]
+    }
+    cache = _RecordingCache()
+    resolver = AnimeTitleResolver(providers=[TenraiTitleResolver()], cache=cache)
+    with patch(
+        "services.anime.metadata_provider.http_get_with_retry",
+        return_value=response,
+    ):
+        resolution = resolver.resolve("naruto")
+
+    assert resolution is not None
+    assert resolution.resolved_title == "Naruto"
+    assert resolution.provider == "tenrai"
+    assert cache.data
+    key = next(iter(cache.data))
+    assert cache.data[key] != {"__negative__": True}
+    assert cache.ttls[key] == SearchSettings().title_resolution_cache_ttl_seconds

@@ -128,7 +128,7 @@ class TenraiMetadataProvider:
                     exc_info=True,
                 )
                 continue
-        return results, invalid_items
+        return results, invalid_items and not results
 
 
 _provider: AnimeMetadataProvider = TenraiMetadataProvider()

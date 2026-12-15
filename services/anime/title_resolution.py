@@ -235,7 +235,7 @@ class TenraiTitleResolver:
                 exc_info=True,
             )
             return _transient_failure()
-        if consume_last_search_status():
+        if consume_last_search_status() and not results:
             return _transient_failure()
 
         if not results:
