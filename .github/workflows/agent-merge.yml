@@ -75,11 +75,11 @@ jobs:
 
           SHA=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)
           PENDING=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and (.name | startswith("resolve") | not)) | select(.status != "completed")] | length')
+            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and .name != "ci_fix" and (.name | startswith("resolve") | not)) | select(.status != "completed")] | length')
           FAILED=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and (.name | startswith("resolve") | not)) | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")] | length')
+            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and .name != "ci_fix" and (.name | startswith("resolve") | not)) | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")] | length')
           TOTAL=$(gh api "$API/commits/$SHA/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and (.name | startswith("resolve") | not))] | length')
+            --jq '[.check_runs[] | select(.name != "review" and .name != "fix" and .name != "merge" and .name != "discover" and .name != "ci_fix" and (.name | startswith("resolve") | not))] | length')
           echo "checks=$TOTAL pendencias=$PENDING falhas=$FAILED"
           [ "$TOTAL" -gt 0 ] || { echo "sem checks; aguardo"; exit 0; }
           if [ "$PENDING" -gt 0 ]; then echo "checks pendentes; aguardo o próximo evento"; exit 0; fi
