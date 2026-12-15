@@ -17,7 +17,7 @@ from scrapers.core.search_deadline import (
 )
 from services.repository.search_budget import budget_exhausted, within_search_budget
 from services.repository.source_priority import order_sources, record_source_failure
-from services.shared_executors import SCRAPER_POOL, get_shared_executor
+from services.shared_executors import SCRAPER_POOL, cancel_shared_futures, submit_shared
 from utils.title_normalization import (
     dedup_signature,
     dedup_signature_fuzzy_key,
@@ -297,7 +297,6 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         if verbose:
             logger.info(f"🔎 Buscando '{query}' em {len(self.sources)} fonte(s)...")
 
-        executor = get_shared_executor(SCRAPER_POOL)
         timed_out_sources: list[str] = []
         cancelled_sources: list[str] = []
         completed_source_names: list[str] = []
@@ -308,11 +307,8 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
         if budget is not None:
             deadline = min(deadline, budget)
 
-        future_to_source = {
-            executor.submit(self._search_source, plugin, query, deadline): name
-            for name, plugin in sources
-        }
-        pending = set(future_to_source)
+        future_to_source: dict = {}
+        pending: set = set()
 
         def emit_partial_results() -> None:
             if on_partial_results is None:
@@ -346,6 +342,11 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 )
 
         try:
+            for name, plugin in sources:
+                future_to_source[
+                    submit_shared(SCRAPER_POOL, self._search_source, plugin, query, deadline)
+                ] = name
+            pending = set(future_to_source)
             completed = 0
             processed: set = set()
             progress_milestones = sorted({1, max(2, len(sources) // 2), len(sources)})
@@ -433,10 +434,9 @@ class SearchRepository(SearchRepositoryRankingMixin, SearchRepositoryReadersMixi
                 if total > 1 and count > 0:
                     logger.info(f"✓ {count} resultado(s) de {total} fonte(s)")
         finally:
-            # The pool is process-wide; discard only this call's unfinished work.
-            for future in future_to_source:
-                if not future.done():
-                    future.cancel()
+            # Cancel only this call's work; retire the pool if late tasks still run
+            # so they cannot occupy shared workers needed by subsequent searches.
+            cancel_shared_futures(SCRAPER_POOL, future_to_source)
 
         return timed_out_sources
 

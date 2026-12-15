@@ -6,7 +6,11 @@ from contextvars import copy_context
 from scrapers.core.search_deadline import remaining_search_time
 
 from models.anime import SearchResults
-from services.shared_executors import DISCOVERY_POOL, get_shared_executor
+from services.shared_executors import (
+    DISCOVERY_POOL,
+    cancel_shared_futures,
+    submit_shared,
+)
 
 
 @dataclass
@@ -38,9 +42,8 @@ def perform_scraper_search(
     """
     # AniList lookup and source scraping use independent network requests. Run
     # them together so result ranking adds only the slower of the two waits.
-    discovery_executor = get_shared_executor(DISCOVERY_POOL)
-    discovery_future = discovery_executor.submit(
-        copy_context().run, discover_anilist, partial_query
+    discovery_future = submit_shared(
+        DISCOVERY_POOL, copy_context().run, discover_anilist, partial_query
     )
     try:
         search_kwargs = {}
@@ -97,8 +100,7 @@ def perform_scraper_search(
             titles_with_sources, used_query, anilist_reference_title, search_results
         )
     finally:
-        if not discovery_future.done():
-            discovery_future.cancel()
+        cancel_shared_futures(DISCOVERY_POOL, (discovery_future,))
 
 
 __all__ = ["ScraperSearchOutcome", "perform_scraper_search"]

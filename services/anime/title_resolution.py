@@ -13,7 +13,7 @@ from models.config import settings
 from models.models import AniListAnime, AnimeTitleResolution, AnimeMetadataEntry
 from services.anilist.client import anilist_client
 from services.anime.metadata_provider import get_metadata_provider
-from services.shared_executors import DISCOVERY_POOL, get_shared_executor
+from services.shared_executors import DISCOVERY_POOL, cancel_shared_futures, submit_shared
 from utils.title_normalization import normalize_search_cache_key
 from utils.cache import get_cache
 from utils.logging import get_logger
@@ -70,11 +70,11 @@ def _calculate_confidence(query: str, candidates: tuple[str, ...]) -> int:
 
 
 def _run_with_timeout(fn, timeout: float):
-    future = get_shared_executor(DISCOVERY_POOL).submit(fn)
+    future = submit_shared(DISCOVERY_POOL, fn)
     try:
         return future.result(timeout=timeout)
     except FutureTimeoutError:
-        future.cancel()
+        cancel_shared_futures(DISCOVERY_POOL, (future,))
         raise
 
 

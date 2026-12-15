@@ -4,18 +4,32 @@ from __future__ import annotations
 
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from threading import Event, enumerate as list_threads
+from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
+from models.anime import SearchResults
+from models.models import AnimeMetadata
+from scrapers.core.search_deadline import use_search_deadline
 from services import shared_executors
-from services.anime import title_resolution
+from services.anime import search_sources, title_resolution
+from services.repository import search_repository
+from services.repository.search_repository import SearchRepository
 
 
-@pytest.fixture(autouse=True)
-def reset_shared_executors():
-    shared_executors.shutdown_shared_executors(wait=True)
-    yield
-    shared_executors.shutdown_shared_executors(wait=True)
+def _configure_repo(monkeypatch, repo, *, http_timeout=0.02):
+    monkeypatch.setattr(
+        search_repository,
+        "settings",
+        SimpleNamespace(
+            performance=SimpleNamespace(http_timeout=http_timeout),
+            plugins=SimpleNamespace(priority_order=["slow"]),
+            cache=SimpleNamespace(search_cache_ttl_seconds=60),
+        ),
+    )
+    monkeypatch.setattr(repo, "_try_cache", lambda _query, _verbose: (None, 0))
+    monkeypatch.setattr(repo, "_save_cache", lambda _query, _verbose, _state=None: None)
 
 
 def test_get_shared_executor_reuses_one_executor_per_pool(monkeypatch):
@@ -43,7 +57,8 @@ def test_shutdown_is_safe_to_repeat_and_clears_pool():
     assert not [t for t in list_threads() if t.name.startswith("ani-tupi-scrapers")]
 
 
-def test_run_with_timeout_uses_shared_pool_and_returns_after_timeout():
+def test_run_with_timeout_retires_blocked_pool_and_next_call_runs(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
     started = Event()
     release = Event()
     finished = Event()
@@ -61,7 +76,208 @@ def test_run_with_timeout_uses_shared_pool_and_returns_after_timeout():
         with pytest.raises(FutureTimeoutError):
             title_resolution._run_with_timeout(slow, timeout=0.05)
         assert started.wait(timeout=1)
-        assert shared_executors.get_shared_executor(shared_executors.DISCOVERY_POOL) is shared
+        assert shared_executors.get_shared_executor(shared_executors.DISCOVERY_POOL) is not shared
+
+        began = monotonic()
+        assert title_resolution._run_with_timeout(lambda: "fresh", timeout=1) == "fresh"
+        assert monotonic() - began < 0.5
     finally:
         release.set()
         assert finished.wait(timeout=1)
+
+
+def test_perform_scraper_search_timeout_does_not_block_next_discovery(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+    started = Event()
+    release = Event()
+    finished = Event()
+
+    def slow_discovery(_query):
+        started.set()
+        try:
+            release.wait(timeout=2)
+            return [SimpleNamespace(title="Late discovery")]
+        finally:
+            finished.set()
+
+    class FakeRepository:
+        def search_anime(self, query, verbose=True):
+            return SearchResults(query=query)
+
+        def get_search_metadata(self, search_results=None):
+            return SimpleNamespace(used_query="anime")
+
+    log = SimpleNamespace(
+        info=lambda *_args, **_kwargs: None, warning=lambda *_args, **_kwargs: None
+    )
+    common = {
+        "repository": FakeRepository(),
+        "get_ranked_titles": lambda **_kwargs: [],
+        "ranker": lambda titles, _reference: titles,
+        "log": log,
+    }
+    try:
+        with use_search_deadline(monotonic() + 0.05):
+            first = search_sources.perform_scraper_search(
+                "anime", discover_anilist=slow_discovery, **common
+            )
+        assert started.wait(timeout=1)
+        assert first.anilist_reference_title is None
+
+        began = monotonic()
+        second = search_sources.perform_scraper_search(
+            "anime",
+            discover_anilist=lambda _query: [SimpleNamespace(title="Fresh discovery")],
+            **common,
+        )
+        assert monotonic() - began < 0.5
+        assert second.anilist_reference_title == "Fresh discovery"
+    finally:
+        release.set()
+        assert finished.wait(timeout=1)
+
+
+def test_search_repository_timeout_does_not_block_next_search(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+    repo = SearchRepository()
+    started = Event()
+    release = Event()
+    finished = Event()
+
+    class BlockingSource:
+        name = "slow"
+
+        def search_anime(self, query):
+            if query == "blocked":
+                started.set()
+                try:
+                    release.wait(timeout=2)
+                    return [
+                        AnimeMetadata(
+                            title="Late anime", url="https://late.example/anime", source=self.name
+                        )
+                    ]
+                finally:
+                    finished.set()
+            return [
+                AnimeMetadata(
+                    title="Fresh anime", url="https://fresh.example/anime", source=self.name
+                )
+            ]
+
+    repo.register(BlockingSource())
+    _configure_repo(monkeypatch, repo)
+    try:
+        first = repo.search_anime("blocked", verbose=False)
+        assert started.wait(timeout=1)
+        assert first.get_anime_titles() == []
+        assert first.metadata["timed_out_sources"] == ["slow"]
+
+        began = monotonic()
+        second = repo.search_anime("fresh", verbose=False)
+        assert monotonic() - began < 0.5
+        assert second.get_anime_titles() == ["Fresh anime"]
+        assert second.metadata["timed_out_sources"] == []
+    finally:
+        release.set()
+        assert finished.wait(timeout=1)
+
+
+def test_search_repository_cancel_does_not_block_next_search(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+    repo = SearchRepository()
+    started = Event()
+    release = Event()
+    finished = Event()
+    cancel_event = Event()
+
+    class CancellingSource:
+        name = "slow"
+
+        def search_anime(self, query):
+            if query == "blocked":
+                started.set()
+                cancel_event.set()
+                try:
+                    release.wait(timeout=2)
+                    return [
+                        AnimeMetadata(
+                            title="Late anime", url="https://late.example/anime", source=self.name
+                        )
+                    ]
+                finally:
+                    finished.set()
+            return [
+                AnimeMetadata(
+                    title="Fresh anime", url="https://fresh.example/anime", source=self.name
+                )
+            ]
+
+    repo.register(CancellingSource())
+    _configure_repo(monkeypatch, repo)
+    try:
+        first = repo.search_anime("blocked", verbose=False, cancel_event=cancel_event)
+        assert started.wait(timeout=1)
+        assert first.get_anime_titles() == []
+        assert first.metadata["cancelled_sources"] == ["slow"]
+
+        began = monotonic()
+        second = repo.search_anime("fresh", verbose=False)
+        assert monotonic() - began < 0.5
+        assert second.get_anime_titles() == ["Fresh anime"]
+    finally:
+        release.set()
+        assert finished.wait(timeout=1)
+
+
+def test_search_repository_submit_failure_cancels_queued_sources(monkeypatch):
+    monkeypatch.setattr(shared_executors.settings.performance, "search_max_workers", 1)
+    repo = SearchRepository()
+    blocker_started = Event()
+    release_blocker = Event()
+    blocker_finished = Event()
+    first_source_ran = Event()
+
+    class Source:
+        def __init__(self, name):
+            self.name = name
+
+        def search_anime(self, _query):
+            if self.name == "first":
+                first_source_ran.set()
+            return []
+
+    repo.register(Source("first"))
+    repo.register(Source("second"))
+    _configure_repo(monkeypatch, repo)
+    monkeypatch.setattr(search_repository.settings.plugins, "priority_order", ["first", "second"])
+
+    def blocker():
+        blocker_started.set()
+        try:
+            release_blocker.wait(timeout=2)
+        finally:
+            blocker_finished.set()
+
+    shared_executors.submit_shared(shared_executors.SCRAPER_POOL, blocker)
+    assert blocker_started.wait(timeout=1)
+
+    real_submit = shared_executors.submit_shared
+    calls = 0
+
+    def flaky_submit(pool, fn, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("submit failed")
+        return real_submit(pool, fn, *args, **kwargs)
+
+    monkeypatch.setattr(search_repository, "submit_shared", flaky_submit)
+    try:
+        with pytest.raises(RuntimeError, match="submit failed"):
+            repo.search_anime("blocked", verbose=False)
+    finally:
+        release_blocker.set()
+        assert blocker_finished.wait(timeout=1)
+
+    assert not first_source_ran.wait(timeout=0.1)
