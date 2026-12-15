@@ -28,7 +28,7 @@ jobs:
 
     steps:
     - name: Checkout código
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
 
     - name: Configurar Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
