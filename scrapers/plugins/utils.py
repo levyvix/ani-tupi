@@ -408,6 +408,10 @@ def fetch_html(
     except SearchDeadlineExceeded:
         raise
     except Exception as exc:
+        from scrapers.core.selenium_driver import SeleniumUnavailableError
+
+        if isinstance(exc, SeleniumUnavailableError):
+            raise
         logger.debug(
             "Selenium fetch failed for %s: %r",
             url,

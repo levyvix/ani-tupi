@@ -5,14 +5,41 @@ Uses Selenium WebDriver for search and dynamic AJAX-loaded chapters.
 Adaptive CSS selectors survive website design changes.
 """
 
+import importlib
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from scrapers.core.selenium_driver import SeleniumWebDriver
 from utils.logging import get_logger
 
+if TYPE_CHECKING:
+    from scrapers.core.selenium_driver import SeleniumWebDriver
+
 logger = get_logger(__name__)
+
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "SeleniumWebDriver": ("scrapers.core.selenium_driver", "SeleniumWebDriver"),
+    "SeleniumUnavailableError": (
+        "scrapers.core.selenium_driver",
+        "SeleniumUnavailableError",
+    ),
+}
+
+
+def _resolve_lazy(name: str):
+    """Resolve a lazily imported helper, honoring monkeypatched globals."""
+    if name in globals():
+        return globals()[name]
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    return getattr(importlib.import_module(module_name), attr_name)
+
+
+def __getattr__(name: str):
+    """Import Selenium helpers lazily, only when the browser is used."""
+    return _resolve_lazy(name)
 
 
 class MangaLivre:
@@ -26,7 +53,7 @@ class MangaLivre:
 
     def _fetch(self, url: str, **kwargs):
         if self._driver is None:
-            self._driver = SeleniumWebDriver()
+            self._driver = _resolve_lazy("SeleniumWebDriver")()
         try:
             return self._driver.fetch(url, **kwargs)
         except Exception as exc:
@@ -171,6 +198,8 @@ class MangaLivre:
 
                 return results
 
+            except _resolve_lazy("SeleniumUnavailableError"):
+                raise
             except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:
@@ -298,6 +327,8 @@ class MangaLivre:
 
             return chapters
 
+        except _resolve_lazy("SeleniumUnavailableError"):
+            raise
         except Exception as exc:
             logger.warning(
                 "⚠️  Erro ao buscar capítulos de %r (%s): %r",
@@ -399,6 +430,8 @@ class MangaLivre:
 
                 return page_urls
 
+            except _resolve_lazy("SeleniumUnavailableError"):
+                raise
             except Exception as exc:
                 retry_count += 1
                 if retry_count >= max_retries:

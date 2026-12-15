@@ -1,18 +1,18 @@
-from utils.logging import get_logger
 import base64
+import importlib
 import json
 import re
 import threading
 import urllib.parse
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
-from scrapers.core.media_wait import wait_for_media_url
-from scrapers.core.search_deadline import bounded_timeout
-from scrapers.core.selenium_driver import SeleniumWebDriver
+from models.models import AnimeMetadata, ScrapedEpisodes
 from scrapers.core.blogger_resolver import resolve_blogger_token
+from scrapers.core.search_deadline import bounded_timeout
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
     http_get_with_retry,
@@ -20,9 +20,34 @@ from scrapers.plugins.utils import (
     log_scraper_http_failure,
     store_player_source,
 )
-from models.models import AnimeMetadata, ScrapedEpisodes
+from utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from scrapers.core.selenium_driver import SeleniumWebDriver
 
 logger = get_logger(__name__)
+
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "SeleniumWebDriver": ("scrapers.core.selenium_driver", "SeleniumWebDriver"),
+    "wait_for_media_url": ("scrapers.core.media_wait", "wait_for_media_url"),
+}
+
+
+def _resolve_lazy(name: str):
+    """Resolve a lazily imported helper, honoring monkeypatched globals."""
+    if name in globals():
+        return globals()[name]
+    spec = _LAZY_IMPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    return getattr(importlib.import_module(module_name), attr_name)
+
+
+def __getattr__(name: str):
+    """Import browser/Selenium helpers lazily, only when player extraction runs."""
+    return _resolve_lazy(name)
+
 
 BASE_URL = "https://anroll.cc"
 HEADERS = DEFAULT_HEADERS
@@ -60,7 +85,7 @@ class AnRoll:
         self._driver: SeleniumWebDriver | None = None
         self._driver_lock = threading.Lock()
 
-    def _ensure_driver(self) -> SeleniumWebDriver:
+    def _ensure_driver(self) -> "SeleniumWebDriver":
         """Return the cached browser, recreating it when missing or crashed."""
         if self._driver is not None:
             try:
@@ -69,7 +94,7 @@ class AnRoll:
                 logger.debug("AnRoll browser session is dead; recreating it: %r", exc)
                 self._discard_driver()
         if self._driver is None:
-            self._driver = SeleniumWebDriver(user_agent=HEADERS["User-Agent"])
+            self._driver = _resolve_lazy("SeleniumWebDriver")(user_agent=HEADERS["User-Agent"])
         return self._driver
 
     def _discard_driver(self) -> None:
@@ -89,7 +114,7 @@ class AnRoll:
             driver = self._ensure_driver()
             try:
                 driver.driver.get(url)
-                video_url, _ = wait_for_media_url(
+                video_url, _ = _resolve_lazy("wait_for_media_url")(
                     driver,
                     r"(googlevideo\.com|\.m3u8)",
                     timeout=bounded_timeout(10),

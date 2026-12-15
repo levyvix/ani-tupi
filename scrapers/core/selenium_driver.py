@@ -4,17 +4,14 @@ Provides unified interface for dynamic JavaScript-rendered content scraping
 with stealth mode, user-agent rotation, and BeautifulSoup parsing.
 """
 
+import importlib
 import random
 import time
 import weakref
+from typing import Any, NoReturn, cast
 
 from bs4 import BeautifulSoup
-from selenium import webdriver
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+
 from scrapers.core.search_deadline import (
     SearchDeadlineExceeded,
     bounded_timeout,
@@ -24,6 +21,59 @@ from scrapers.core.search_deadline import (
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+_SELENIUM_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
+    "webdriver": ("selenium.webdriver", None),
+    "WebDriverException": ("selenium.common.exceptions", "WebDriverException"),
+    "TimeoutException": ("selenium.common.exceptions", "TimeoutException"),
+    "Options": ("selenium.webdriver.chrome.options", "Options"),
+    "By": ("selenium.webdriver.common.by", "By"),
+    "WebDriverWait": ("selenium.webdriver.support.ui", "WebDriverWait"),
+    "EC": ("selenium.webdriver.support.expected_conditions", None),
+}
+
+SELENIUM_INSTALL_MESSAGE = (
+    "Selenium não está instalado, mas esta fonte requer um navegador. "
+    "Instale com: pip install selenium"
+)
+
+
+class SeleniumUnavailableError(ImportError):
+    """Raised when a browser operation is attempted without Selenium installed."""
+
+
+def raise_selenium_unavailable(exc: BaseException) -> NoReturn:
+    """Raise the actionable error used when Selenium cannot be imported."""
+    raise SeleniumUnavailableError(f"{SELENIUM_INSTALL_MESSAGE} ({exc})") from exc
+
+
+def _selenium_attr(name: str) -> Any:
+    """Resolve a Selenium attribute, honoring monkeypatched module globals."""
+    if name in globals():
+        return globals()[name]
+    spec = _SELENIUM_LAZY_ATTRS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = spec
+    try:
+        # Import direto (lazy) para o deptry reconhecer selenium como dependência;
+        # módulos específicos continuam resolvidos sob demanda pelo importlib.
+        import selenium  # noqa: F401
+
+        module = importlib.import_module(module_name)
+        return module if attr_name is None else getattr(module, attr_name)
+    except ImportError as exc:
+        raise_selenium_unavailable(exc)
+
+
+def _selenium_exception(name: str) -> type[Exception]:
+    """Resolve a Selenium exception class with a type usable in ``except``."""
+    return cast("type[Exception]", _selenium_attr(name))
+
+
+def __getattr__(name: str):
+    """Import Selenium attributes lazily, only when a browser is actually used."""
+    return _selenium_attr(name)
 
 
 USER_AGENTS = [
@@ -78,7 +128,7 @@ class SeleniumWebDriver:
 
     def _init_driver(self, headless: bool, user_agent: str | None = None) -> None:
         """Initialize Chrome WebDriver with stealth options."""
-        options = Options()
+        options = _selenium_attr("Options")()
 
         # Headless mode
         if headless:
@@ -106,7 +156,8 @@ class SeleniumWebDriver:
         options.add_argument(f"user-agent={user_agent}")
 
         # Initialize driver (Selenium Manager auto-downloads chromedriver)
-        self.driver = webdriver.Chrome(options=options)
+        webdriver_module = _selenium_attr("webdriver")
+        self.driver = webdriver_module.Chrome(options=options)
         self.driver.set_page_load_timeout(self.timeout)
 
         # Stealth: hide webdriver flag and set user agent via CDP
@@ -116,7 +167,7 @@ class SeleniumWebDriver:
                 "Page.addScriptToEvaluateOnNewDocument",
                 {"source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"},
             )
-        except WebDriverException as exc:
+        except _selenium_exception("WebDriverException") as exc:
             logger.debug("Could not install webdriver stealth script: %r", exc, exc_info=True)
 
     def fetch(
@@ -135,7 +186,8 @@ class SeleniumWebDriver:
         Raises:
             Exception: If page load fails after all retries or element wait fails
         """
-        from selenium.common.exceptions import TimeoutException
+        webdriver_exception = _selenium_exception("WebDriverException")
+        timeout_exception = _selenium_exception("TimeoutException")
 
         for attempt in range(max_retries + 1):
             try:
@@ -151,19 +203,23 @@ class SeleniumWebDriver:
                 if wait_selector:
                     try:
                         wait_timeout = bounded_timeout(self.timeout)
-                        WebDriverWait(
+                        _selenium_attr("WebDriverWait")(
                             self.driver,
                             wait_timeout,
                             poll_frequency=min(0.1, wait_timeout),
-                        ).until(EC.presence_of_element_located((By.CSS_SELECTOR, wait_selector)))
-                    except WebDriverException as e:
+                        ).until(
+                            _selenium_attr("EC").presence_of_element_located(
+                                (_selenium_attr("By").CSS_SELECTOR, wait_selector)
+                            )
+                        )
+                    except webdriver_exception as e:
                         raise Exception(f"Failed to find element '{wait_selector}': {e}")
 
                 # Get rendered HTML and parse
                 html = self.driver.page_source
                 return BeautifulSoup(html, "html.parser")
 
-            except TimeoutException as e:
+            except timeout_exception as e:
                 try:
                     remaining_search_time()
                 except SearchDeadlineExceeded:
@@ -184,6 +240,7 @@ class SeleniumWebDriver:
         This polls the page title and DOM for challenge indicators.
         """
         end = time.monotonic() + max_wait
+        webdriver_exception = _selenium_exception("WebDriverException")
         while time.monotonic() < end:
             remaining_search_time()
             try:
@@ -200,7 +257,7 @@ class SeleniumWebDriver:
                 break
             except SearchDeadlineExceeded:
                 raise
-            except (WebDriverException, OSError, ValueError) as exc:
+            except (webdriver_exception, OSError, ValueError) as exc:
                 logger.debug(
                     "Stopped waiting for Cloudflare challenge after driver error: %r",
                     exc,
@@ -216,6 +273,7 @@ class SeleniumWebDriver:
         """
         import json as _json
 
+        webdriver_exception = _selenium_exception("WebDriverException")
         if referer:
             try:
                 self.driver.set_page_load_timeout(bounded_timeout(self.timeout))
@@ -223,7 +281,7 @@ class SeleniumWebDriver:
                 self._wait_for_cloudflare_challenge()
             except SearchDeadlineExceeded:
                 raise
-            except (WebDriverException, OSError, ValueError) as exc:
+            except (webdriver_exception, OSError, ValueError) as exc:
                 logger.debug(
                     "Could not preload referer %s before fetch_json: %r",
                     referer,
@@ -248,7 +306,7 @@ class SeleniumWebDriver:
             return _json.loads(result.get("text", ""))
         except SearchDeadlineExceeded:
             raise
-        except (WebDriverException, OSError, ValueError, TypeError) as exc:
+        except (webdriver_exception, OSError, ValueError, TypeError) as exc:
             logger.debug(
                 "fetch_json failed for %s: %r",
                 url,
