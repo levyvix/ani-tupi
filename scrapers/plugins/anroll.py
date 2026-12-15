@@ -4,6 +4,7 @@ import json
 import re
 import threading
 import urllib.parse
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -20,6 +21,9 @@ from scrapers.plugins.utils import (
     store_player_source,
 )
 from utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from scrapers.core.selenium_driver import SeleniumWebDriver
 
 logger = get_logger(__name__)
 
