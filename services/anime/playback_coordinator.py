@@ -106,6 +106,7 @@ class PlaybackCoordinator:
 
         # Map domain patterns to scraper sources
         domain_mappings = {
+            "anibunker.com": "anibunker",
             "animefire": "animefire",
             "animesdigital": "animesdigital",
             "animesonline": "sushianimes",
