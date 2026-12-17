@@ -40,6 +40,8 @@ QUALITY_PATHS = {
 QUALITY_PATH_ALIASES = {
     **{path: quality for quality, path in QUALITY_PATHS.items()},
     "zful": "fullhd",
+    "z333": "hd",
+    "ziphonec": "sd",
     "z222": "hd",
     "ziphoneb": "sd",
 }
@@ -164,19 +166,20 @@ def sign_video_url(
     return unsigned_url + (query if query.startswith("?") else f"?{query}")
 
 
-def _is_playable(client: httpx.Client, video_url: str, *, referer: str) -> bool:
+def _probe_video_status(client: httpx.Client, video_url: str, *, referer: str) -> int | None:
     try:
         response = http_request_with_retry(
             "GET",
             video_url,
             headers={**_request_headers(referer), "Range": "bytes=0-0"},
             timeout=10,
+            expected_status_codes={404},
             follow_redirects=False,
             client=client,
         )
-        return response.status_code in (200, 206)
+        return response.status_code
     except httpx.HTTPError:
-        return False
+        return None
 
 
 def resolve_signed_video_url(
@@ -195,30 +198,39 @@ def resolve_signed_video_url(
             follow_redirects=False,
             client=client,
         )
-        unsigned_urls = extract_unsigned_video_urls(
+        page_urls = extract_unsigned_video_urls(
             response.text,
             episode_url,
             qualities=qualities,
         )
     except httpx.HTTPError as exc:
         logger.debug("Dattebayo player page failed for %s: %s", video_id, exc)
-        unsigned_urls = []
+        page_urls = []
 
     fallback_urls = [unsigned_video_url(video_id, quality=quality) for quality in qualities]
-    unsigned_urls = list(dict.fromkeys([*unsigned_urls, *fallback_urls]))
+    missing: set[str] = set()
 
-    quality_by_path = {path: quality for quality, path in QUALITY_PATHS.items()}
-    for unsigned in unsigned_urls:
+    for unsigned in dict.fromkeys([*page_urls, *fallback_urls]):
         quality_path = urllib.parse.urlsplit(unsigned).path.strip("/").split("/", 1)[0]
-        quality = quality_by_path.get(quality_path, "unknown")
+        quality = QUALITY_PATH_ALIASES.get(quality_path, "unknown")
         try:
             signed = sign_video_url(client, unsigned, referer=episode_url)
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Dattebayo sign failed for %s (%s): %s", video_id, quality, exc)
             continue
-        if _is_playable(client, signed, referer=episode_url):
+        status = _probe_video_status(client, signed, referer=episode_url)
+        if status in (200, 206):
             return signed
-    raise ValueError(f"Nenhuma fonte reproduzível encontrada para {episode_url}")
+        if status == 404:
+            missing.add(unsigned)
+
+    # Only the links published by the player are evidence of missing files.
+    if page_urls and missing.issuperset(page_urls):
+        raise ValueError(
+            "O servidor não encontrou os arquivos do episódio em nenhuma das "
+            "qualidades listadas (HTTP 404)."
+        )
+    raise ValueError("Não foi possível obter um link de vídeo válido para o episódio.")
 
 
 def _parse_anime_items(soup: BeautifulSoup) -> list[AnimeMetadata]:

@@ -179,6 +179,46 @@ class TestDattebayoSigning:
             "https://dynamic.r2.cloudflarestorage.com/ziphoneb/49514.mp4",
         ]
 
+    @pytest.mark.parametrize(
+        ("statuses", "expected"),
+        [
+            ((404, 206, 206), "z333"),
+            ((404, 404, 206), "ziphonec"),
+            ((404, 404, 404), "HTTP 404"),
+            ((404, 403, 404), "Não foi possível"),
+        ],
+    )
+    def test_current_player_paths_and_availability(self, statuses, expected):
+        episode = "https://www.dattebayo-br.com/videos/590576"
+        host = "dynamic.r2.cloudflarestorage.com"
+        paths = ["zful", "z333", "ziphonec"]
+        page = "".join(
+            f"<script>var vid = 'https://{host}/{path}/590576.mp4';</script>"
+            for path in reversed(paths)
+        )
+        probes = []
+
+        def respond(request):
+            if str(request.url) == episode:
+                return httpx.Response(200, text=page)
+            if request.url.host == "ads.animeyabu.net":
+                return httpx.Response(200, json=[{"publicidade": "?sig=test"}])
+            if request.url.host != host:
+                return httpx.Response(403)
+            probes.append(request.url.path.split("/")[1])
+            return httpx.Response(statuses[paths.index(probes[-1])])
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            if expected in paths:
+                result = resolve_signed_video_url(client, episode)
+                assert result == f"https://{host}/{expected}/590576.mp4?sig=test"
+                assert probes == paths[: paths.index(expected) + 1]
+            else:
+                with pytest.raises(ValueError, match=expected) as error:
+                    resolve_signed_video_url(client, episode)
+                assert "sig=" not in str(error.value)
+                assert probes == paths
+
     def test_unsigned_video_url_fullhd(self):
         url = unsigned_video_url("560174", quality="fullhd")
         assert url == (

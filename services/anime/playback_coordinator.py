@@ -34,7 +34,7 @@ def safe_plugin_call(plugin_func, url, container: list, event: Event) -> bool:
     except Exception as exc:
         source = getattr(getattr(plugin_func, "__self__", None), "name", "unknown")
         logger.warning(
-            "Plugin '%s' failed to extract a video from %s: %r",
+            "Falha na fonte '%s' ao acessar %s — %s",
             source,
             url,
             exc,

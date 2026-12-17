@@ -257,9 +257,9 @@ def play_episode_with_fallback(
     logger.info(f"\n❌ Nenhuma fonte funcionou para o episódio {episode_number}.")
     if tried_names:
         logger.info(f"   Fontes tentadas: {', '.join(tried_names)}")
+        logger.info("   💡 Tente trocar de fonte manualmente ou verifique sua conexão.")
     else:
-        logger.info("   Nenhuma fonte tinha um vídeo disponível.")
-    logger.info("   💡 Tente trocar de fonte manualmente ou verifique sua conexão.")
+        logger.info("   💡 Tente outra fonte ou aguarde e tente novamente mais tarde.")
 
     return PlaybackFallbackResult(
         playback_result=last_result,
