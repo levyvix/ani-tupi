@@ -94,10 +94,6 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
     from ui.components import loading
     from utils.range_parser import RangeParseError, parse_episode_range
 
-    logger.info("📥 Baixar episódios para assistir depois")
-    logger.info(f"   Anime: {ctx.anime_title}")
-    logger.info(f"   Total de episódios: {ctx.num_episodes}")
-
     # Calculate default range (next unwatched to end)
     # episode_idx is 0-based: watched ep (idx+1), next is (idx+2)
     next_episode = ctx.episode_idx + 2
@@ -105,18 +101,14 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
         next_episode = ctx.num_episodes
 
     default_range = f"{next_episode}-"
-    logger.info(f"   Padrão: {default_range} (do episódio {next_episode} até o fim)\n")
 
-    # Prompt for range
     try:
-        range_input = input("Qual intervalo? (pressione Enter para padrão): ").strip()
-
-        # If empty, use default (next unwatched to end)
-        if not range_input:
-            range_input = default_range
-            logger.info(f"   Usando: {range_input}")
-
-        # Parse range
+        range_input = (
+            input(
+                f"📥 {ctx.anime_title} ({ctx.num_episodes} episódios) · Intervalo [{default_range}]: "
+            ).strip()
+            or default_range
+        )
         episodes = parse_episode_range(range_input, ctx.num_episodes)
     except RangeParseError as e:
         logger.info(f"❌ {e}")
@@ -142,7 +134,6 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
         return get_episode_player_candidates(ctx.anime_title, episode_num)
 
     # Download episodes
-    logger.info(f"⏳ Baixando {len(episodes)} episódio(s)...")
     try:
         with loading(f"Baixando {len(episodes)} episódio(s)..."):
             result = service.download_episodes(
@@ -154,11 +145,7 @@ def handle_anime_download(ctx: "PlaybackContext", args) -> None:
             )
 
         # Show result
-        logger.info(f"{result.summary}")
-
-        if result.successful > 0:
-            logger.info(f"✅ {result.successful} episódio(s) baixado(s) com sucesso!")
-            logger.info(f"   Localização: {service.download_dir / ctx.anime_title}")
+        logger.info(result.summary)
     except Exception as exc:
         logger.warning(
             "❌ Erro ao baixar '%s' (intervalo %s): %r",
@@ -189,8 +176,6 @@ def _delete_watched_local_episode(
             delete_watched=True,
             delete_older=settings.offline_sync.delete_older_after_watch,
         )
-        if episode_number in deleted:
-            logger.info(f"🗑️  Arquivo local deletado (episódio {episode_number})")
         older = [number for number in deleted if number != episode_number]
         if older:
             logger.info(f"🗑️  Episódios antigos apagados: {', '.join(map(str, older))}")
@@ -240,7 +225,7 @@ def handle_post_playback_confirmation(
     """
     from services.anime.playback_service import sync_progress_to_anilist
     from services.core.history_service import save_history
-    from ui.components import menu_navigate, show_info
+    from ui.components import menu_navigate
 
     # Ask if watched until the end
     confirm_options = ["✅ Sim, assisti até o final", "❌ Não, parei antes."]
@@ -272,8 +257,6 @@ def handle_post_playback_confirmation(
             total_episodes=num_episodes,
         )
 
-        show_info("Sincronizado localmente!")
-
         # Delete the local file as soon as the user confirms watching it,
         # before AniList sync, so cleanup never depends on network success.
         local_deleted = False
@@ -285,7 +268,7 @@ def handle_post_playback_confirmation(
                     anime_title, episode_number, anilist_id
                 )
 
-        # AniList sync
+        progress = "progresso salvo localmente"
         if anilist_id:
             success = sync_progress_to_anilist(
                 anilist_id,
@@ -295,7 +278,7 @@ def handle_post_playback_confirmation(
                 total_episodes_anilist,
             )
             if success:
-                logger.info("✅ Progresso salvo no AniList!")
+                progress = "progresso salvo no AniList"
 
                 # Fallback cleanup for users who disabled delete_after_watch
                 # but still want files removed after a successful sync.
@@ -303,10 +286,11 @@ def handle_post_playback_confirmation(
                     from models.config import settings
 
                     if settings.offline_sync.enable_file_cleanup:
-                        _delete_watched_local_episode(anime_title, episode_number, anilist_id)
+                        local_deleted = _delete_watched_local_episode(
+                            anime_title, episode_number, anilist_id
+                        )
             else:
-                logger.info("⚠️  Não foi possível salvar no AniList")
-                logger.info("   Será sincronizado quando estiver online.")
+                progress = "progresso salvo localmente, sincronização com o AniList pendente"
 
                 # Queue for offline sync
                 from services.anime.offline_sync_service import add_to_queue
@@ -319,6 +303,9 @@ def handle_post_playback_confirmation(
                     is_local=is_local,
                     file_path=file_path,
                 )
+
+        cleanup = " · arquivo local apagado" if local_deleted else ""
+        logger.info(f"Episódio {episode_number} · {progress}{cleanup}")
 
     return confirmed
 
@@ -445,14 +432,13 @@ def anime(args) -> None:
         menu_navigate,
         pause,
         show_error,
-        show_info,
         show_warning,
     )
     from utils.video_player import VideoPlayer
 
     # Display AniList discovery info if found
     if ctx.anilist_title:
-        show_info(f"Encontrado: {ctx.anilist_title}", title="AniList")
+        logger.info(f"AniList · {ctx.anilist_title}")
     else:
         show_warning("Não foi possível encontrar no AniList (continuando sem sincronização)")
 
@@ -483,13 +469,10 @@ def anime(args) -> None:
                     include_source_context=True,
                     defer_alternatives=True,
                 )
-            logger.info(f"[DEBUG] Final sources count: {len(sources)}")
+            logger.debug("Playback sources: %d", len(sources))
 
         if not sources:
-            show_error("Nenhuma fonte conseguiu extrair o video.")
-            show_info(
-                "O episódio pode estar indisponível em todas as fontes. Tente outro episódio ou espere e tente novamente mais tarde."
-            )
+            show_error("Vídeo indisponível. Tente outro episódio ou outra fonte.")
             break
 
         # Use first source for initial display
@@ -511,12 +494,7 @@ def anime(args) -> None:
 
         progress_info = get_episode_progress_info(episode, ctx.num_episodes, anilist_result)
 
-        logger.info(f"▶️  Iniciando reprodução do episódio {progress_info.progress_str}...")
-        if len(sources) > 1:
-            logger.info(f"   Fontes disponíveis: {', '.join(s[1] for s in sources)}")
-        else:
-            logger.info(f"   Fonte: {initial_source}")
-        logger.info(f"   URL: {sources[0][0][:80]}{'...' if len(sources[0][0]) > 80 else ''}\n")
+        logger.info(f"▶️  Episódio {progress_info.progress_str} · {initial_source}")
 
         # Use fallback logic to try each source in priority order
         fallback_result = play_episode_with_fallback(
@@ -538,7 +516,7 @@ def anime(args) -> None:
         all_failed = fallback_result.all_failed
 
         if url_result.is_local and playback_result.exit_code not in (0, 3):
-            logger.info("Arquivo local não abriu; buscando uma URL online atualizada.")
+            logger.info("Arquivo local indisponível. Buscando vídeo online...")
             fresh_result = get_episode_url_and_source(
                 ctx.anime_title,
                 episode,
@@ -582,31 +560,19 @@ def anime(args) -> None:
             playback_result.data.get("episode", episode) if playback_result.data else episode
         )
 
-        # Show appropriate message based on playback outcome
-        if exit_code == 0:
-            show_info(f"Reprodução concluída (Fonte: {source_used})", title="Playback")
-        elif exit_code == 3:
-            show_warning("Reprodução interrompida pelo usuário", title="Playback")
-        elif all_failed:
-            show_error("Nenhuma fonte conseguiu reproduzir o episódio")
-            sources_tried = ", ".join(f"{source}" for source, _ in fallback_result.sources_tried)
-            show_info(
-                f"Fontes tentadas: {sources_tried}\nTente trocar de fonte manualmente ou verifique sua conexão."
-            )
-        else:
-            show_warning(f"Erro ao reproduzir (código: {exit_code})")
-            if error_hint:
-                show_error(error_hint)
-
-        logger.info(
-            f"📊 Reprodução encerrada: \n\tExit code: {exit_code}\n\tAção: {playback_result.action}"
+        logger.debug(
+            "MPV exit=%s action=%s source=%s", exit_code, playback_result.action, source_used
         )
-
-        # Log MPV exit code if it's not a normal exit
-        if exit_code not in [0, 3]:  # 0=normal, 3=user quit with 'q'
-            logger.info(f"⚠️  MPV exit code: {exit_code}")
-            if exit_code == 2:
-                logger.info("    (Possível erro ao reproduzir ou janela fechada)")
+        if exit_code == 3:
+            logger.info("Reprodução interrompida.")
+        elif exit_code != 0:
+            if all_failed:
+                show_error(
+                    error_hint
+                    or "Nenhuma fonte funcionou. Tente outra fonte ou verifique a conexão."
+                )
+            else:
+                show_error(error_hint or f"Erro ao reproduzir o episódio (código {exit_code}).")
 
         # Only clear terminal if playback was successful
         # If there was an error, keep messages visible for user to read

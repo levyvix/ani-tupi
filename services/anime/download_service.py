@@ -228,7 +228,7 @@ class AnimeDownloadService(DownloadQueueMixin, DownloadTransferMixin):
         corrupted = []
 
         if to_download:
-            logger.info(f"Downloading {len(to_download)} episodes for {anime_title}")
+            logger.debug(f"Downloading {len(to_download)} episodes for {anime_title}")
             # Pre-fetch all episode URLs serially to avoid browser pool exhaustion
             episode_urls = self._prefetch_episode_urls(
                 anime_title,

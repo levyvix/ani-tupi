@@ -622,7 +622,7 @@ class TestSyncReadToAnilist:
                 None,
                 menu=lambda opts, title: "❌ Não, parei antes",
             )
-        assert any("não atualizado" in i for i in infos)
+        assert infos == []
 
     def test_anilist_not_found_shows_warning(self, monkeypatch):
         from services.manga.manga_chapter_flow import _sync_read_to_anilist
@@ -647,7 +647,7 @@ class TestSyncReadToAnilist:
             )
         assert any("não encontrado no AniList" in w for w in warnings)
 
-    def test_successful_sync_updates_progress(self, monkeypatch):
+    def test_successful_sync_updates_progress(self, console_messages):
         from services.manga.manga_chapter_flow import _sync_read_to_anilist
 
         anilist_manga = SimpleNamespace(id=42, status="CURRENT")
@@ -680,7 +680,8 @@ class TestSyncReadToAnilist:
                 None,
                 menu=lambda opts, title: "✅ Sim, li até o final",
             )
-        assert any("AniList" in i for i in infos)
+        assert infos == []
+        assert console_messages == ["Capítulo 1050 · progresso salvo no AniList"]
 
     def test_failed_update_shows_warning(self, monkeypatch):
         from services.manga.manga_chapter_flow import _sync_read_to_anilist
@@ -1843,7 +1844,7 @@ class TestSyncReadToAnilistEdgeCases:
 
         assert status_changes, "change_manga_status should have been called"
 
-    def test_auto_delete_chapter_on_completion(self, tmp_path):
+    def test_auto_delete_chapter_on_completion(self, tmp_path, console_messages):
         """When auto_delete_read_chapters=True and pdf exists, shutil.rmtree called (lines 641-648)."""
         from services.manga.manga_chapter_flow import _sync_read_to_anilist
 
@@ -1892,7 +1893,11 @@ class TestSyncReadToAnilistEdgeCases:
 
         # The directory should have been deleted
         assert not pdf_path.parent.exists()
-        assert any("deletado" in i for i in infos)
+        assert infos == []
+        assert console_messages == [
+            "Capítulo 5 · progresso salvo no AniList",
+            "Capítulo local apagado.",
+        ]
 
 
 class TestProcessChapterZathura:
@@ -1949,7 +1954,8 @@ class TestProcessChapterZathura:
                 progress=_noop_progress,
             )
 
-        assert any("Leitor fechado" in i for i in infos)
+        assert zathura_calls[0] == 2
+        assert infos == ["📖 Feche o Zathura para continuar."]
 
 
 class TestContinueMangaFlowEdgeCases:

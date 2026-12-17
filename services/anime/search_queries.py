@@ -248,7 +248,7 @@ def _try_cache_hit(
     if not cache_data:
         return False
 
-    logger.info(f"Usando cache ({cache_data.episode_count} eps disponíveis)")
+    logger.debug(f"Usando cache ({cache_data.episode_count} eps disponíveis)")
     # Populate repository from cache and discover available sources (background search).
     rep.load_from_cache(candidate_query, cache_data)
     search_results = rep.search_anime(candidate_query, verbose=False)

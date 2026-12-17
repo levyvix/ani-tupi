@@ -117,7 +117,7 @@ def load_episodes_from_cache_or_search(
     def search_title(title: str) -> tuple[Any, list[str]]:
         cache_data = get_scraper_cache(title)
         if cache_data:
-            logger.info(f"ℹ️  Usando cache ({cache_data.episode_count} eps disponíveis)")
+            logger.debug(f"ℹ️  Usando cache ({cache_data.episode_count} eps disponíveis)")
             rep.load_from_cache(title, cache_data)
             search_results = rep.search_anime(title, verbose=False)
             cached_titles = search_results.get_anime_titles_with_sources()

@@ -222,10 +222,11 @@ class _LoggerAdapter:
     def _log(self, level, message, args, kwargs):
         exc_info = kwargs.pop("exc_info", None)
         prepared_message, remaining_args = self._prepare(message, args)
-        logger = self._logger
+        # Skip this adapter and its level method when recording the call site.
+        logger = self._logger.opt(depth=2)
         if exc_info:
             exception = exc_info if isinstance(exc_info, BaseException) else True
-            logger = logger.opt(exception=exception)
+            logger = self._logger.opt(depth=2, exception=exception)
         method = getattr(logger, level)
         if remaining_args:
             return method(prepared_message, *remaining_args, **kwargs)

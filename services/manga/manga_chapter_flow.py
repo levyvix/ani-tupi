@@ -86,7 +86,7 @@ def _prepare_chapter_pdf(selected_manga, selected_chapter, selected_source, serv
             for ext in ["*.png", "*.jpg", "*.jpeg", "*.webp"]:
                 for img in output_path.glob(ext):
                     img.unlink()
-            logger.info("🗑️  Imagens removidas (mantendo apenas PDF)")
+            logger.debug("🗑️  Imagens removidas (mantendo apenas PDF)")
         logger.info(f"✓ PDF criado: {pdf_path}")
         return pdf_path
     except Exception as exc:
@@ -116,7 +116,6 @@ def _sync_read_to_anilist(selected_manga, selected_chapter, pdf_path, menu) -> N
             f"Você leu o capítulo {selected_chapter.number} até o final?",
         )
         if confirm != "✅ Sim, li até o final":
-            ui_bridge.show_info("✓ Progresso não atualizado no AniList (capítulo não concluído)")
             return
 
         search_results = anilist_client.search_manga(selected_manga.title)
@@ -129,13 +128,10 @@ def _sync_read_to_anilist(selected_manga, selected_chapter, pdf_path, menu) -> N
         chapter_value = chapter_number_value(selected_chapter.number)
         chapter_num = int(chapter_value) if chapter_value is not None else 0
         if anilist_client.update_manga_progress(best_match.id, chapter_num):
-            ui_bridge.show_info(
-                f"✓ Progresso atualizado no AniList: {selected_manga.title} "
-                f"- Cap. {selected_chapter.number}"
-            )
+            logger.info(f"Capítulo {selected_chapter.number} · progresso salvo no AniList")
             if not list_entry or list_entry.status == "PLANNING":
                 anilist_client.change_manga_status(best_match.id, Status.CURRENT)
-                ui_bridge.show_info("✓ Status alterado para: Lendo")
+                logger.debug("Status alterado para Lendo")
         else:
             ui_bridge.show_warning("⚠️  Falha ao atualizar progresso no AniList")
 
@@ -144,9 +140,7 @@ def _sync_read_to_anilist(selected_manga, selected_chapter, pdf_path, menu) -> N
                 import shutil
 
                 shutil.rmtree(pdf_path.parent)
-                ui_bridge.show_info(
-                    "✓ Capítulo deletado automaticamente: economizando espaço em disco"
-                )
+                logger.info("Capítulo local apagado.")
             except Exception as exc:
                 logger.warning(
                     "Não foi possível deletar automaticamente o capítulo %s de %r: %r",
@@ -210,7 +204,6 @@ def _process_chapter(
                 import time
 
                 time.sleep(1)
-        ui_bridge.show_info("✓ Leitor fechado. Continuando...")
         history.update(
             selected_manga.title,
             selected_chapter.number,

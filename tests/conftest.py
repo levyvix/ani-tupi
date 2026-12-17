@@ -129,3 +129,18 @@ def state_dir(temp_dir):
     state = temp_dir / "state"
     state.mkdir(parents=True, exist_ok=True)
     return state
+
+
+@pytest.fixture
+def console_messages():
+    """Capture INFO and higher messages with the default logging configuration."""
+    from loguru import logger
+    from utils.logging import configure_logging
+
+    configure_logging()
+    messages = []
+    sink = logger.add(lambda msg: messages.append(msg.record["message"]), level="INFO")
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)

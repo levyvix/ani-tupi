@@ -152,13 +152,13 @@ def sync_anilist_progress(
         return
 
     if not anilist_client.is_in_any_list(anilist_id):
-        logger.info("📝 Adicionando à sua lista do AniList...")
+        logger.debug("📝 Adicionando à sua lista do AniList...")
         anilist_client.add_to_list(anilist_id, Status.CURRENT)
     else:
         entry = anilist_client.get_media_list_entry(anilist_id)
         if entry:
             if entry.status == "PLANNING":
-                logger.info("📝 Movendo de 'Planejo Assistir' para 'Assistindo'...")
+                logger.debug("📝 Movendo de 'Planejo Assistir' para 'Assistindo'...")
                 anilist_client.add_to_list(anilist_id, Status.CURRENT)
             elif (
                 entry.status == "CURRENT"
@@ -169,17 +169,16 @@ def sync_anilist_progress(
                 logger.info("✅ Marcando como 'Completo'...")
                 anilist_client.change_status(anilist_id, Status.COMPLETED)
 
-    logger.info(f"🔄 Sincronizando progresso com AniList (Ep {episode})...")
+    logger.debug(f"🔄 Sincronizando progresso com AniList (Ep {episode})...")
     success = anilist_client.update_progress(anilist_id, episode)
     if success:
-        logger.info("✅ Progresso salvo no AniList!")
+        logger.info(f"Episódio {episode} · progresso salvo no AniList")
     else:
         viewer = anilist_client.get_viewer_info()
         if not viewer:
-            logger.info("⚠️  Token do AniList expirou")
-            logger.info("   Execute: ani-tupi anilist auth")
+            logger.warning("Sessão do AniList expirada. Execute ani-tupi anilist auth.")
         else:
-            logger.info("⚠️  Não foi possível salvar no AniList (continuando...)")
+            logger.warning("Não foi possível salvar o progresso no AniList.")
 
 
 # === Sequências ===

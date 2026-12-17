@@ -258,7 +258,7 @@ def get_episode_url_and_source(
                 )
 
                 if detect_episode_pattern(current_player_url):
-                    logger.info(
+                    logger.debug(
                         f"[URL-PATTERN] Tentando derivar ep {episode} de: {current_player_url[:80]}"
                     )
                     derived_url = derive_episode_url(current_player_url, episode)

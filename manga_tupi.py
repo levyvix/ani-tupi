@@ -210,7 +210,7 @@ def _process_local_chapter(
                 if local_service.sync_to_anilist_if_ahead(
                     manga_title, chapter.chapter_number, anilist_client
                 ):
-                    show_info("✅ Progresso sincronizado com AniList")
+                    logger.info(f"Capítulo {chapter.chapter_number} · progresso salvo no AniList")
                     anilist_synced = True
         except Exception as exc:
             logger.warning(
@@ -228,7 +228,7 @@ def _process_local_chapter(
                     import shutil
 
                     shutil.rmtree(chapter_folder)
-                    show_info("✓ Capítulo deletado automaticamente: economizando espaço em disco")
+                    logger.info("Capítulo local apagado.")
             except OSError as exc:
                 logger.warning(
                     "Não foi possível deletar automaticamente o capítulo de '%s': %r",
@@ -239,7 +239,7 @@ def _process_local_chapter(
                 show_warning(f"⚠️  Não foi possível deletar capítulo automaticamente: {exc}")
 
         if reader_process:
-            show_info("📖 Feche o leitor de PDF para continuar.")
+            logger.info("Feche o leitor de PDF para continuar.")
             reader_process.wait()
 
         action = menu_navigate(
