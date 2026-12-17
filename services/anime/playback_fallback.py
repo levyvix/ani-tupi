@@ -198,17 +198,14 @@ def play_episode_with_fallback(
             url = candidates[rank]
 
             if url_probe is not None and not url_probe(url, referrer_cache[idx]):
-                logger.info(
+                logger.debug(
                     f"   ⏭️  '{source}' (qualidade {rank + 1}) indisponível no servidor, pulando"
                 )
                 continue
 
-            attempt_num = len(sources_tried) + 1
-            if len(sources) > 1:
-                logger.info(
-                    f"   🎬 Tentativa {attempt_num}: {source} "
-                    f"(qualidade {rank + 1}/{len(candidates)})"
-                )
+            previous_source = sources_tried[-1][0] if sources_tried else sources[0][1]
+            if source != previous_source:
+                logger.info(f"🔄 Tentando {source}...")
 
             logger.debug(f"[{source}] reproduzindo URL (rank {rank}): {url}")
 
@@ -245,7 +242,7 @@ def play_episode_with_fallback(
                     player_url=url,
                 )
 
-            logger.info(
+            logger.debug(
                 f"   ❌ '{source}' (qualidade {rank + 1}) falhou (código: {result.exit_code})"
             )
 
@@ -253,14 +250,7 @@ def play_episode_with_fallback(
             break
         rank += 1
 
-    tried_names = list(dict.fromkeys(s for s, _ in sources_tried))
-    logger.info(f"\n❌ Nenhuma fonte funcionou para o episódio {episode_number}.")
-    if tried_names:
-        logger.info(f"   Fontes tentadas: {', '.join(tried_names)}")
-        logger.info("   💡 Tente trocar de fonte manualmente ou verifique sua conexão.")
-    else:
-        logger.info("   💡 Tente outra fonte ou aguarde e tente novamente mais tarde.")
-
+    logger.debug("Playback failed for episode %d, attempts=%s", episode_number, sources_tried)
     return PlaybackFallbackResult(
         playback_result=last_result,
         source_used=None,

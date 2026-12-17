@@ -295,8 +295,8 @@ def _run_episode_loop(
         player = VideoPlayer()
         file_url = f"file://{ep_path.resolve()}"
 
-        logger.info(f"\n▶️  Reproduzindo: {anime_title} - Episódio {selected_episode}")
-        logger.info(f"   Arquivo: {ep_path}")
+        logger.info(f"▶️  {anime_title} · Episódio {selected_episode}")
+        logger.debug(f"   Arquivo: {ep_path}")
 
         playback_result = player.play_episode(
             url=file_url,
@@ -306,6 +306,11 @@ def _run_episode_loop(
             source="local",
             use_ipc=True,
         )
+
+        if playback_result and playback_result.exit_code not in (0, 3):
+            data = playback_result.data
+            hint = data.get("error_hint") if isinstance(data, dict) else None
+            logger.error(hint or "Não foi possível reproduzir o arquivo local.")
 
         final_episode = selected_episode
         if (
@@ -436,9 +441,9 @@ def handle_local_library_playback(args) -> None:
         anime_list = service.get_downloaded_anime_list()
 
         if not anime_list:
-            logger.info("\n📂 Biblioteca Local")
-            logger.info("❌ Nenhum anime baixado ainda")
-            logger.info("   💡 Use '📥 Baixar para assistir depois' no menu de reprodução")
+            logger.info(
+                "Biblioteca Local vazia. Use “Baixar para assistir depois” no menu de reprodução."
+            )
             return
 
         anime_list_with_counts = _format_anime_list(service, anime_list)

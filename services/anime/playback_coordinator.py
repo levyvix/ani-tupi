@@ -156,7 +156,7 @@ class PlaybackCoordinator:
             cache_key_full = f"video:{cache_key}:ep:{episode_num}"
             cached_url = dc.get(cache_key_full)
             if cached_url:
-                logger.info(
+                logger.debug(
                     f"   ℹ️  Usando vídeo em cache (válido por {settings.performance.video_url_cache_ttl_seconds // 60} min)"
                 )
                 return cached_url
@@ -179,7 +179,7 @@ class PlaybackCoordinator:
             # Show which sources are being tried
             sources_list = [source for _, source in sources_with_urls]
             if len(sources_list) > 1:
-                logger.info(f"   🔄 Tentando fontes: {', '.join(sources_list)}")
+                logger.debug(f"   🔄 Tentando fontes: {', '.join(sources_list)}")
 
             # Organize URLs by source following priority order
             priority_order = settings.plugins.priority_order
@@ -223,16 +223,10 @@ class PlaybackCoordinator:
                                 event,
                             )
                             if success:
-                                video_url = result_container[0]
-                                # Truncate very long URLs in display
-                                display_url = (
-                                    video_url[:80] + "..." if len(video_url) > 80 else video_url
-                                )
-                                logger.info(f"   ✅ Vídeo encontrado em: {source}")
-                                logger.info(f"      URL: {display_url}")
+                                logger.debug("Vídeo encontrado em %s", source)
                                 container.extend(result_container)
                             else:
-                                logger.info(f"   ❌ {source} falhou ao extrair vídeo")
+                                logger.debug(f"   ❌ {source} falhou ao extrair vídeo")
                             return success
 
                         # Wait with timeout (longer for priority sources)
@@ -246,7 +240,7 @@ class PlaybackCoordinator:
 
                     except TimeoutError:
                         # This source timed out, try next
-                        logger.info(f"   ⏱️  {source} timeout (> {timeout}s)")
+                        logger.debug(f"   ⏱️  {source} timeout (> {timeout}s)")
                         continue
                     except Exception as exc:
                         logger.warning(

@@ -108,17 +108,15 @@ def _download_episodes(
     from services.anime.download_service import AnimeDownloadService
     from utils.range_parser import parse_episode_range, RangeParseError
 
-    logger.info(f"📥 Baixar episódios: {selected_anime}")
-    logger.info(f"   Total de episódios: {num_episodes}")
-
     default_range = f"{episode_number}-"
-    logger.info(f"   Padrão: {default_range} (do episódio {episode_number} até o fim)\n")
 
     try:
-        range_input = ui_bridge.prompt("Qual intervalo? (pressione Enter para padrão): ").strip()
-        if not range_input:
-            range_input = default_range
-            logger.info(f"   Usando: {range_input}")
+        range_input = (
+            ui_bridge.prompt(
+                f"📥 {selected_anime} ({num_episodes} episódios) · Intervalo [{default_range}]: "
+            ).strip()
+            or default_range
+        )
         episodes = parse_episode_range(range_input, num_episodes)
     except RangeParseError as e:
         logger.info(f"❌ {e}")
@@ -139,7 +137,6 @@ def _download_episodes(
 
         return get_episode_player_candidates(selected_anime, episode_num)
 
-    logger.info(f"⏳ Baixando {len(episodes)} episódio(s)...")
     try:
         with ui_bridge.loading(f"Baixando {len(episodes)} episódio(s)..."):
             result = service.download_episodes(
@@ -154,11 +151,7 @@ def _download_episodes(
                 variant=variant,
             )
 
-        logger.info(f"{result.summary}")
-
-        if result.successful > 0:
-            logger.info(f"✅ {result.successful} episódio(s) baixado(s) com sucesso!")
-            logger.info(f"   Localização: {service.download_dir / selected_anime}")
+        logger.info(result.summary)
     except Exception as exc:
         logger.warning(
             "❌ Erro ao baixar '%s' (fonte %s): %r",

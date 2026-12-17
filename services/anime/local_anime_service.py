@@ -323,7 +323,7 @@ class LocalAnimeService:
                         if int(file_path.stem) == episode_num:
                             file_path.unlink()
                             deleted = True
-                            logger.info(f"Deleted episode {episode_num}: {file_path}")
+                            logger.debug(f"Deleted episode {episode_num}: {file_path}")
                             break
                     except ValueError:
                         continue
@@ -337,7 +337,7 @@ class LocalAnimeService:
                 self._save_database_unlocked(db)
             if not any(anime_dir.iterdir()):
                 anime_dir.rmdir()
-                logger.info(f"Removed empty directory: {anime_dir}")
+                logger.debug(f"Removed empty directory: {anime_dir}")
             return True
 
     @staticmethod
@@ -424,7 +424,7 @@ class LocalAnimeService:
                     if file_path.is_file():
                         file_path.unlink()
                 anime_dir.rmdir()
-                logger.info(f"Deleted anime directory: {anime_dir}")
+                logger.debug(f"Deleted anime directory: {anime_dir}")
                 if anime_title in db.anime:
                     del db.anime[anime_title]
                     self._save_database_unlocked(db)

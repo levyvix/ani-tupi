@@ -94,3 +94,28 @@ def test_disabled_startup_checks_create_no_threads(monkeypatch):
     monkeypatch.setattr(settings.offline_sync, "enable_auto_retry", False)
     monkeypatch.setattr(settings.updates, "enabled", False)
     assert start_background_tasks(lambda: None) == []
+
+
+def test_default_logging_keeps_debug_in_file_with_caller(tmp_path):
+    script = """
+from models.config import get_data_path
+from utils.logging import get_logger
+
+def play():
+    get_logger(__name__).debug("episode=%d", 25)
+
+play()
+print((get_data_path() / "ani-tupi.log").read_text())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path)),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert "episode=25" not in result.stderr
+    assert "DEBUG" in result.stdout
+    assert "__main__:play:" in result.stdout
+    assert "episode=25" in result.stdout

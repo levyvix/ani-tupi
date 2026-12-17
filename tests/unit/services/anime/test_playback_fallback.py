@@ -393,7 +393,7 @@ class TestPlayEpisodeWithFallbackCandidates:
 class TestPlayEpisodeWithFallbackIntegration:
     """Integration tests for fallback flow."""
 
-    def test_fallback_with_three_sources_two_fail(self):
+    def test_fallback_with_three_sources_two_fail(self, console_messages):
         """Test realistic scenario: 3 sources, first 2 fail, 3rd succeeds."""
         player = Mock()
         player.play_episode.side_effect = [
@@ -421,6 +421,7 @@ class TestPlayEpisodeWithFallbackIntegration:
         assert result.source_used == "sushianimes"
         assert len(result.sources_tried) == 3
         assert player.play_episode.call_count == 3
+        assert console_messages == ["🔄 Tentando animefire...", "🔄 Tentando sushianimes..."]
 
 
 class TestUrlProbe:

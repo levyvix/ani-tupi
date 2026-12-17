@@ -167,7 +167,7 @@ def download_chapter(
 
         # Create PDF
         pdf_path = output_path / f"{chapter.number}.pdf"
-        logger.info(f"📄 Criando PDF com {len(image_files)} imagens...")
+        logger.debug(f"📄 Criando PDF com {len(image_files)} imagens...")
         try:
             create_pdf_from_images(
                 output_path,
@@ -365,7 +365,7 @@ def prompt_download_range(
         )
     except ValueError as e:
         logger.info(f"❌ {e}")
-        logger.info("Voltando...")
+        logger.debug("Voltando...")
         return None
 
     chapter_map = {ch.number: ch for ch in available_chapters}
@@ -490,7 +490,7 @@ def download_images(pages: list, output_path: Path, config) -> int:
         if len(failed_pages) > 5:
             logger.info(f"    ... e mais {len(failed_pages) - 5} falhas")
 
-    logger.info(f"✓ {valid_downloads} imagens válidas baixadas")
+    logger.debug(f"✓ {valid_downloads} imagens válidas baixadas")
     return valid_downloads
 
 

@@ -111,14 +111,14 @@ def validate_episode_url(url: str, timeout: float = 5.0) -> bool:
     Returns:
         ``True`` if the server returns a 2xx status code, ``False`` otherwise.
     """
-    logger.info(f"[URL-PATTERN] HEAD {url[:80]}{'...' if len(url) > 80 else ''}")
+    logger.debug(f"[URL-PATTERN] HEAD {url[:80]}{'...' if len(url) > 80 else ''}")
     try:
         response = http_head_with_fallback(
             url,
             timeout=timeout,
             follow_redirects=True,
         )
-        logger.info(
+        logger.debug(
             f"[URL-PATTERN] → {response.status_code} {'✅ HIT' if response.is_success else '❌ MISS'}"
         )
         return response.is_success
@@ -283,7 +283,7 @@ def _find_awaiting_episode_idx(
     """
     from services.repository import rep
 
-    logger.info(f"🔍 Buscando episódio {target_ep_num} no AnimesDigital...")
+    logger.debug(f"🔍 Buscando episódio {target_ep_num} no AnimesDigital...")
 
     try:
         with ui_bridge.loading("Procurando novo episódio..."):
@@ -304,8 +304,8 @@ def _find_awaiting_episode_idx(
             return None
 
         episode = matching_episodes[0]
-        logger.info(f"✅ Episódio {target_ep_num} encontrado no AnimesDigital!")
-        logger.info(f"   URL: {episode['episode_url'][:80]}...")
+        logger.debug(f"✅ Episódio {target_ep_num} encontrado no AnimesDigital!")
+        logger.debug(f"   URL: {episode['episode_url'][:80]}...")
 
         registry.set(selected_anime, target_ep_num, episode["episode_url"])
         return target_ep_num - 1
@@ -452,7 +452,7 @@ def load_episode_list(
     cache_data = get_scraper_cache(selected_anime)
 
     if cache_data and source_filter is None:
-        logger.info(f"ℹ️  Usando cache ({cache_data.episode_count} eps disponíveis)")
+        logger.debug(f"ℹ️  Usando cache ({cache_data.episode_count} eps disponíveis)")
         if search_results is None:
             rep.search_episodes(selected_anime)
         else:
@@ -461,18 +461,18 @@ def load_episode_list(
 
     if selected_anime == saved_title and not saved_bindings:
         if saved_url and saved_source:
-            logger.info(f"📺 Carregando '{selected_anime}' da fonte {saved_source}...")
+            logger.debug(f"📺 Carregando '{selected_anime}' da fonte {saved_source}...")
             if saved_params is None:
                 rep.add_anime(selected_anime, saved_url, saved_source)
             else:
                 rep.add_anime(selected_anime, saved_url, saved_source, saved_params)
         elif saved_urls:
             sources_list = ", ".join(sorted(saved_urls.keys()))
-            logger.info(f"📺 Carregando '{selected_anime}' da fonte {sources_list}...")
+            logger.debug(f"📺 Carregando '{selected_anime}' da fonte {sources_list}...")
             for src, url in saved_urls.items():
                 rep.add_anime(selected_anime, url, src)
 
-    logger.info(f"📺 Carregando episódios de '{selected_anime}'...")
+    logger.debug(f"📺 Carregando episódios de '{selected_anime}'...")
     with ui_bridge.loading("Consultando fontes e carregando episódios..."):
         options = {"on_partial_results": episode_progress_callback}
         if search_results is not None:

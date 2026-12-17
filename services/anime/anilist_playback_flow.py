@@ -94,17 +94,10 @@ def _run_playback_loop(
                 ]
             if not all_sources:
                 logger.info("❌ Nenhuma fonte conseguiu extrair o vídeo.")
-                logger.info("   💡 O episódio está indisponível em todas as fontes.")
                 break
 
         progress_str = _format_episode_progress(episode, num_episodes, total_episodes)
-        logger.info(f"▶️  Iniciando reprodução do episódio {progress_str}...")
-
-        source_names = [s for _, s, *_ in all_sources]
-        if len(source_names) > 1:
-            logger.info(f"   🔄 Tentando fontes: {', '.join(source_names)}")
-        else:
-            logger.info(f"   Fonte: {source_names[0]}")
+        logger.info(f"▶️  Episódio {progress_str} · {all_sources[0][1]}")
 
         fallback_result = play_episode_with_fallback(
             player=player,
@@ -151,15 +144,14 @@ def _run_playback_loop(
             result = fallback_result.playback_result
             source_used = fallback_result.source_used or "unknown"
 
-        logger.info("📊 Reprodução encerrada:")
-        logger.info(f"   Exit code: {result.exit_code}")
-        logger.info(f"   Ação: {result.action}")
-        if fallback_result.sources_tried:
-            logger.info(f"   Fonte usada: {source_used}")
-
-        error_hint = result.data.get("error_hint") if isinstance(result.data, dict) else None
-        if result.exit_code not in [0, 3] and error_hint:
-            logger.info(f"   ❌ {error_hint}")
+        logger.debug(
+            "MPV exit=%s action=%s source=%s", result.exit_code, result.action, source_used
+        )
+        if result.exit_code not in (0, 3):
+            error_hint = result.data.get("error_hint") if isinstance(result.data, dict) else None
+            logger.error(
+                error_hint or "Nenhuma fonte funcionou. Tente outra fonte ou verifique a conexão."
+            )
 
         if result.action == "next":
             if result.data and "episode" in result.data:
@@ -214,7 +206,6 @@ def _run_playback_loop(
             if next_episode_idx < num_episodes:
                 episode_idx = next_episode_idx
                 current_episode_idx = next_episode_idx
-                logger.info(f"▶️  Carregando próximo episódio: {episode_idx + 1}")
                 continue
             else:
                 logger.info("✅ Último episódio assistido!")
@@ -232,10 +223,6 @@ def _run_playback_loop(
             continue
         elif result.action == "mark-menu":
             pass
-        elif result.exit_code not in [0, 3]:
-            logger.info(f"⚠️  MPV exit code: {result.exit_code}")
-            if result.exit_code == 2:
-                logger.info(" (Possível erro ao reproduzir ou janela fechada)")
 
         if result.action != "next":
             if result.exit_code != 0:

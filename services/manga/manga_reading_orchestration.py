@@ -170,7 +170,6 @@ def continue_manga_flow(
             return
         if resume_choice and resume_choice.startswith("⮕ Sim, retomar"):
             resume_immediately = True
-            ui_bridge.show_info(f"✓ Retomando capítulo {resume_point.chapter_number}...")
 
     chapters, selected_source, manga_url, selected_manga = _load_chapters_with_fallback(
         service, selected_manga, selected_source, allow_source_change, progress
@@ -200,10 +199,7 @@ def continue_manga_flow(
                 manga_source_preferences.set_preferred_source(selected_manga.title, selected_source)
 
         if recommended and recommended.url:
-            ui_bridge.show_info(
-                f"✓ Capítulo {resume_point.chapter_number} encontrado em {selected_source}. "
-                "Iniciando leitura..."
-            )
+            logger.info(f"Capítulo {resume_point.chapter_number} · {selected_source}")
             _process_chapter(
                 service,
                 selected_manga,
@@ -380,7 +376,7 @@ def handle_download_for_later(
             on_failure=_on_failure,
         )
     else:
-        logger.info(f"🚀 Usando {max_parallel} downloads paralelos...")
+        logger.debug(f"🚀 Usando {max_parallel} downloads paralelos...")
         from tqdm import tqdm
 
         with tqdm(total=len(new_chapters), desc="📥 Baixando capítulos", unit="cap") as pbar:

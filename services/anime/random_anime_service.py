@@ -209,13 +209,17 @@ class RandomAnimeService:
             logger.info("❌ Não foi possível encontrar o vídeo deste anime.")
             return
 
-        player.play_episode(
+        result = player.play_episode(
             url=url_result.player_url,
             anime_title=ctx.anime_title,
             episode_number=episode,
             total_episodes=ctx.num_episodes,
             source=url_result.source or "unknown",
         )
+
+        if result.exit_code not in (0, 3):
+            hint = result.data.get("error_hint") if isinstance(result.data, dict) else None
+            logger.error(hint or "Não foi possível reproduzir o episódio.")
 
         self.handle_post_playback(ctx, episode, url_result.source, menu=menu, progress=progress)
 
@@ -317,13 +321,8 @@ def handle_random_anime(args) -> None:
         logger.info("❌ Nenhum anime da sua lista está disponível nas fontes")
         return
 
-    picked, ctx = result
-    info = service.get_anime_info(picked)
+    _, ctx = result
 
-    logger.info(f"🎲 {ctx.anime_title}")
-    if info.progress > 0:
-        logger.info(f"   Episódio {info.progress + 1} (você está em {info.progress})")
-    else:
-        logger.info(f"   {ctx.num_episodes} eps")
+    logger.info(f"🎲 {ctx.anime_title} · Episódio {ctx.episode_idx + 1}/{ctx.num_episodes}")
 
     service.play_anime(ctx, args)

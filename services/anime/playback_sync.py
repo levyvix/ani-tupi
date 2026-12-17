@@ -140,7 +140,7 @@ def sync_progress_to_anilist(
 
         # Check if anime is in any list
         if not anilist_client.is_in_any_list(anilist_id):
-            logger.info("Adding anime %d to AniList CURRENT list", anilist_id)
+            logger.debug("Adding anime %d to AniList CURRENT list", anilist_id)
             anilist_client.add_to_list(anilist_id, Status.CURRENT.value)
         else:
             # Check current status and promote if needed
@@ -152,7 +152,7 @@ def sync_progress_to_anilist(
                     return True
             if entry:
                 if entry.status == "PLANNING":
-                    logger.info("Promoting anime %d from PLANNING to CURRENT", anilist_id)
+                    logger.debug("Promoting anime %d from PLANNING to CURRENT", anilist_id)
                     anilist_client.add_to_list(anilist_id, Status.CURRENT.value)
 
         # Update progress
@@ -170,23 +170,16 @@ def sync_progress_to_anilist(
 
         AiringEpisodesService().invalidate_watching_cache()
 
-        # Fetch entry once for log and completion check
+        logger.debug("Synced anime_id=%d to episode %d", anilist_id, episode)
         entry = anilist_client.get_media_list_entry(anilist_id)
         if entry and entry.status == "COMPLETED":
-            logger.info(f"Anime anime_id={anilist_id} is already COMPLETED on AniList")
-            logger.info(f"✅ Anime já está marcado como COMPLETO no AniList (ID: {anilist_id})")
-        else:
-            logger.info(
-                f"✅ Successfully synced anime_id={anilist_id} progress to episode {episode}"
-            )
-            logger.info(f"✅ Progresso sincronizado com AniList (ID: {anilist_id})")
+            logger.debug("Anime %d is already COMPLETED on AniList", anilist_id)
 
         # Check if last episode - mark as completed
         if total_episodes is not None and total_episodes > 0 and episode >= total_episodes:
             if entry and entry.status == "CURRENT":
-                logger.info("Marking anime %d as COMPLETED", anilist_id)
-                logger.info("✅ Anime marcado como COMPLETO no AniList")
-                anilist_client.change_status(anilist_id, Status.COMPLETED)
+                if anilist_client.change_status(anilist_id, Status.COMPLETED):
+                    logger.info("✅ Anime marcado como completo no AniList")
 
         return True
 

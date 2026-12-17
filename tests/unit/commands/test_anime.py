@@ -6,6 +6,8 @@ from datetime import datetime
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import pytest
+
 from models.models import AnimeDownloadDatabase, AnimeDownloadHistory, DownloadedEpisode
 
 
@@ -122,11 +124,15 @@ def test_build_episode_sources_keeps_fast_path_and_fallback_sources():
     assert mock_extract.call_count == 2
 
 
-def test_local_episode_is_deleted_immediately_after_confirmation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("online", [True, False])
+def test_local_episode_is_deleted_immediately_after_confirmation(
+    monkeypatch, tmp_path, online, test_settings, console_messages
+):
     """Confirmation must remove the local file before AniList sync, even offline."""
     anime_cmd = importlib.import_module("commands.anime")
     ui = importlib.import_module("ui.components")
-    playback = importlib.import_module("services.anime.playback_service")
+    from services.anime import playback_sync
+
     local_module = importlib.import_module("services.anime.local_anime_service")
     history_module = importlib.import_module("services.core.history_service")
     offline_module = importlib.import_module("services.anime.offline_sync_service")
@@ -165,19 +171,22 @@ def test_local_episode_is_deleted_immediately_after_confirmation(monkeypatch, tm
     monkeypatch.setattr(local_module.settings.anime_download, "download_directory", download_dir)
     monkeypatch.setattr(history_module, "_history_store", JSONStore(state_dir / "history.json"))
     monkeypatch.setattr(ui, "menu_navigate", lambda *args, **kwargs: "✅ Sim, assisti até o final")
-    monkeypatch.setattr(ui, "show_info", lambda *args, **kwargs: None)
-
-    queued = []
-    monkeypatch.setattr(offline_module, "add_to_queue", lambda **kwargs: queued.append(kwargs))
-
+    monkeypatch.setattr(offline_module, "get_data_path", lambda: state_dir)
+    monkeypatch.setattr(test_settings.offline_sync, "delete_after_watch", True)
     file_existed_at_sync = []
 
-    def fake_sync(*args, **kwargs):
+    def is_authenticated():
         file_existed_at_sync.append(ep_file.exists())
-        return False
+        return online
 
-    monkeypatch.setattr(playback, "sync_progress_to_anilist", fake_sync)
-
+    client = SimpleNamespace(
+        is_authenticated=is_authenticated,
+        get_anime_by_id=lambda _: SimpleNamespace(episodes=12),
+        is_in_any_list=lambda _: True,
+        get_media_list_entry=lambda _: SimpleNamespace(status="CURRENT"),
+        update_progress=lambda anime_id, episode: (anime_id, episode) == (42, 11),
+    )
+    monkeypatch.setattr(playback_sync, "anilist_client", client)
     confirmed = anime_cmd.handle_post_playback_confirmation(
         "English Title",
         11,
@@ -191,4 +200,12 @@ def test_local_episode_is_deleted_immediately_after_confirmation(monkeypatch, tm
     assert confirmed is True
     assert file_existed_at_sync == [False]
     assert not ep_file.exists()
-    assert queued and queued[0]["is_local"] is True
+    if online:
+        assert console_messages == [
+            "Episódio 11 · progresso salvo no AniList · arquivo local apagado"
+        ]
+    else:
+        assert console_messages == [
+            "Episódio 11 · progresso salvo localmente, sincronização com o AniList pendente · arquivo local apagado"
+        ]
+        assert offline_module._load_queue().entries[0].is_local

@@ -246,7 +246,7 @@ def _enqueue(entry: OfflineSyncQueueEntry, error: Exception | None) -> None:
         logger.debug(f"Updated queue entry for {anime_title} ep {episode_number}")
     else:
         queue.entries.append(entry)
-        logger.info(
+        logger.debug(
             f"Queued sync for {anime_title} ep {episode_number} ({len(queue.entries)} total)"
         )
 

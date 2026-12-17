@@ -152,9 +152,6 @@ def get_anilist_id_with_interactive_fallback(
         return best_match.anilist_id
 
     # Below threshold: show list for user to choose
-    logger.info(f"\n🔍 Match parcial encontrado: {best_match.title} ({best_match.score}%)")
-    logger.info("   Escolha a correspondência correta:\n")
-
     from ui.components import menu_navigate
 
     # Create display options with scores
@@ -170,8 +167,7 @@ def get_anilist_id_with_interactive_fallback(
     selected_idx = match_options.index(selected)
     chosen = results[selected_idx]
 
-    logger.info(f"✅ Mapeado: {chosen.title}")
-    logger.info(f"   🆔 ID AniList: {chosen.anilist_id}")
+    logger.debug("AniList match: %s (ID %d)", chosen.title, chosen.anilist_id)
 
     # Validate anime exists before caching
     try:
@@ -185,7 +181,6 @@ def get_anilist_id_with_interactive_fallback(
         cache = get_cache()
         cache_key = f"anilist_id:{anime_title.lower()}"
         cache.set(cache_key, [chosen.model_dump()], ttl=2592000)  # 30 days
-        logger.info("   ✅ Cache salvo por 30 dias")
 
     except (ValidationError, TypeError, KeyError) as e:
         logger.info(f"⚠️  Não foi possível validar anime ID: {e}")

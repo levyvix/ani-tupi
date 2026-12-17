@@ -184,21 +184,21 @@ class LocalMangaService:
 
         # Create PDF from images
         try:
-            logger.info(f"Creating PDF from {len(images)} images...")
+            logger.debug(f"Creating PDF from {len(images)} images...")
             create_pdf_from_images(
                 chapter_dir,
                 pdf_path,
                 quality=settings.manga.pdf_quality,
             )
 
-            logger.info(f"PDF created successfully: {pdf_path}")
+            logger.debug(f"PDF created successfully: {pdf_path}")
 
             # Delete images if configured
             if settings.manga.delete_images_after_pdf:
-                logger.info("Deleting source images...")
+                logger.debug("Deleting source images...")
                 for img in images:
                     img.unlink()
-                logger.info(f"Deleted {len(images)} images")
+                logger.debug(f"Deleted {len(images)} images")
 
             return pdf_path
 
@@ -289,7 +289,7 @@ class LocalMangaService:
 
             # Only update if local is ahead (forward-only)
             if local_chapter > anilist_chapter:
-                logger.info(f"Updating AniList: {manga_title} → Cap. {local_chapter}")
+                logger.debug(f"Updating AniList: {manga_title} → Cap. {local_chapter}")
                 anilist_service.update_manga_progress(anilist_id, local_chapter)
                 return True
             else:

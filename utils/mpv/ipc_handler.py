@@ -619,21 +619,9 @@ class IPCHandler:
                     except OSError as e:
                         logger.info(f"   ⚠️  Falha ao ler MPV log file: {e}")
 
-            if exit_code != 0 or "error" in stderr_output.lower():
-                logger.info(f"⚠️  MPV exited with code {exit_code}")
-                if last_log_file:
-                    logger.info(f"   📝 MPV log: {last_log_file}")
-                if "error" in stderr_output.lower():
-                    error_lines = [
-                        line for line in stderr_output.split("\n") if "error" in line.lower()
-                    ]
-                    for error_line in error_lines[:3]:
-                        if error_line.strip():
-                            logger.info(f"   ❌ {error_line.strip()[:100]}")
-                    if "400" in stderr_output:
-                        logger.info("\n   ℹ️  AnimesonlineCC: Token expirado (URLs temporárias)")
-                logger.info(
-                    "   Ative o debug do MPV em ani-tupi config → RuntimeSettings → debug_mpv"
+            if exit_code not in (0, 3) or "error" in stderr_output.lower():
+                logger.debug(
+                    "MPV exit=%s log=%s stderr=%s", exit_code, last_log_file, stderr_output[-500:]
                 )
 
             if self._player.autoplay and exit_code == 0:

@@ -289,19 +289,9 @@ def load_history(
 
         if not episode_list and searched:
             if was_found:
-                logger.info(
-                    f"\n⚠️  '{anime}' foi encontrado mas nenhuma fonte tem episódios disponíveis."
-                )
-                logger.info("\nPossíveis motivos:")
-                logger.info("  • O anime foi removido temporariamente")
-                logger.info("  • Os episódios ainda não foram adicionados")
-                logger.info("  • A fonte original mudou de nome/formato")
+                logger.info(f"⚠️  Nenhum episódio disponível para '{anime}'.")
             else:
-                logger.info(f"\n⚠️  '{anime}' não foi encontrado nos scrapers disponíveis.")
-                logger.info("\nPossíveis motivos:")
-                logger.info("  • O nome mudou no site")
-                logger.info("  • O anime foi removido")
-                logger.info("  • O scraper está temporariamente offline")
+                logger.info(f"⚠️  '{anime}' não encontrado nas fontes disponíveis.")
 
             retry_choice = menu(
                 [
@@ -517,7 +507,7 @@ def save_history_from_event(
                 )
 
     save_history(anime_title, episode_idx, anilist_id, source, total_episodes)
-    logger.info(f"Saved history for '{anime_title}' Ep {episode_idx + 1} (action: {action})")
+    logger.debug(f"Saved history for '{anime_title}' Ep {episode_idx + 1} (action: {action})")
 
     if anilist_id and action == "watched":
         from services.anilist.client import anilist_client
@@ -527,14 +517,14 @@ def save_history_from_event(
                 entry = anilist_client.get_media_list_entry(anilist_id)
 
                 if not entry:
-                    logger.info(f"Adding '{anime_title}' to AniList CURRENT list")
+                    logger.debug(f"Adding '{anime_title}' to AniList CURRENT list")
                     anilist_client.add_to_list(anilist_id, "CURRENT")
                 else:
                     if entry.status == "PLANNING":
-                        logger.info(f"Moving '{anime_title}' from PLANNING to CURRENT")
+                        logger.debug(f"Moving '{anime_title}' from PLANNING to CURRENT")
                         anilist_client.add_to_list(anilist_id, "CURRENT")
                     elif entry.status == "COMPLETED":
-                        logger.info(f"Changing '{anime_title}' to REPEATING")
+                        logger.debug(f"Changing '{anime_title}' to REPEATING")
                         status_changed = anilist_client.change_status(anilist_id, Status.REPEATING)
                         if not status_changed:
                             logger.warning(
@@ -546,7 +536,7 @@ def save_history_from_event(
                 success = anilist_client.update_progress(anilist_id, episode_number)
 
                 if success:
-                    logger.info(f"Synced progress to AniList: Ep {episode_number}")
+                    logger.debug(f"Synced progress to AniList: Ep {episode_number}")
                 else:
                     logger.warning(f"Failed to sync progress to AniList for Ep {episode_number}")
             except Exception as exc:
@@ -567,6 +557,6 @@ def reset_history(anime: str) -> None:
     """
     try:
         _history_store.delete(anime)
-        logger.info(f"Reset history for '{anime}'")
+        logger.debug(f"Reset history for '{anime}'")
     except PersistenceError as e:
         logger.error(f"Failed to reset history for '{anime}': {e}")
