@@ -74,7 +74,8 @@ def _belongs_to_anime(href: str, anime_slug: str | None) -> bool:
     path = urlparse(href).path
     if not path.startswith("/episodios/"):
         return True
-    return path.casefold().startswith(f"/episodios/{anime_slug}-episodio-")
+    prefix = f"/episodios/{anime_slug}-"
+    return path.casefold().startswith((prefix + "episodio-", prefix + "filler-"))
 
 
 class AnRoll:
@@ -175,32 +176,31 @@ class AnRoll:
             )
             soup = BeautifulSoup(response.text, "html.parser")
             anime_slug = _anime_slug(url)
-            titles = []
-            urls = []
-            for a in soup.select("a.ep-text-item"):
-                href = str(a.get("href", ""))
-                ep_num = a.get("data-ep", "")
-                if not href or not ep_num or not _belongs_to_anime(href, anime_slug):
+            episodes: dict[int, tuple[str, str]] = {}
+            for anchor in soup.select(
+                "a.ep-text-item[href]:not([href='']), .episodes a[href*='/episodios/']"
+            ):
+                href = urljoin(BASE_URL, str(anchor["href"]))
+                if not _belongs_to_anime(href, anime_slug):
                     continue
-                if not href.startswith("http"):
-                    href = BASE_URL + href
-                label = f"Ep.{int(ep_num):03d}"
-                titles.append(label)
-                urls.append(href)
-            if not titles:
-                seen: set[str] = set()
-                for anchor in soup.select(".episodes a[href*='/episodios/']"):
-                    href = urljoin(BASE_URL, str(anchor.get("href", "")))
-                    if href in seen or not _belongs_to_anime(href, anime_slug):
-                        continue
-                    match = _EPISODE_NUMBER_RE.search(anchor.get_text(" ", strip=True))
+                data_ep = str(anchor.get("data-ep", ""))
+                if data_ep.isdigit():
+                    number = int(data_ep)
+                    label = f"Ep.{number:03d}"
+                else:
+                    match = re.search(
+                        r"-(?:episodio|filler)-(\d+)(?:-\d+)?/?$", urlparse(href).path, re.I
+                    )
                     if not match:
-                        match = re.search(r"-episodio-(\d+)/?$", urlparse(href).path, re.I)
+                        match = _EPISODE_NUMBER_RE.search(anchor.get_text(" ", strip=True))
                     if not match:
                         continue
-                    seen.add(href)
-                    titles.append(f"Episódio {int(match.group(1))}")
-                    urls.append(href)
+                    number = int(match.group(1))
+                    label = f"Episódio {number}"
+                episodes.setdefault(number, (label, href))
+            ordered = [episodes[n] for n in sorted(episodes)]
+            titles = [label for label, _ in ordered]
+            urls = [href for _, href in ordered]
             if not titles:
                 first_ep_url = self._find_first_episode_url(soup)
                 if first_ep_url:

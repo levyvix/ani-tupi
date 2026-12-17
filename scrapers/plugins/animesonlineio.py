@@ -7,15 +7,17 @@ import httpx
 from bs4 import BeautifulSoup
 
 from models.models import AnimeMetadata, ScrapedEpisodes
+from scrapers.core.search_deadline import bounded_timeout
 from scrapers.plugins.utils import (
     DEFAULT_HEADERS,
+    get_shared_http_client,
     http_get_with_retry,
-    http_request_with_retry,
     load_plugin,
     log_scraper_http_failure,
     store_player_source,
 )
 from utils.logging import get_logger
+from utils.playback_hints import DEFAULT_STREAM_USER_AGENT
 
 logger = get_logger(__name__)
 
@@ -99,26 +101,22 @@ class AnimesOnlineIO:
 
     def search_player_src(self, url: str, container: list, event) -> None:
         try:
-            r = http_get_with_retry(
-                url, headers=HEADERS, timeout=REQUEST_TIMEOUT, follow_redirects=True
-            )
-            soup = BeautifulSoup(r.text, "html.parser")
-
-            found = False
-            for embed_url in self._extract_embed_urls(soup):
-                # AniDrive gates the token embed on the episode-page Referer;
-                # the site root alone answers 403.
-                for video_url in self._resolve_embed_streams(embed_url, referer=url):
-                    if store_player_source(container, event, video_url):
-                        found = True
-
-            if not found:
-                raise ValueError("No playable source in AnimesOnlineIO episode page")
-        except Exception as exc:
-            logger.debug(
-                "AnimesOnlineIO player extraction failed for %s: %r", url, exc, exc_info=True
-            )
-            raise type(exc)(f"AnimesOnlineIO: {exc}") from exc
+            response = http_get_with_retry(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+        except httpx.HTTPError as exc:
+            log_scraper_http_failure(logger, "AnimesOnlineIO", "search_player_src", exc)
+            return
+        soup = BeautifulSoup(response.text, "html.parser")
+        for embed in self._extract_embed_urls(soup):
+            try:
+                streams = self._resolve_embed_streams(embed, referer=url)
+            except httpx.HTTPStatusError as exc:
+                logger.debug("AniDrive embed returned HTTP %s", exc.response.status_code)
+                continue
+            except httpx.HTTPError as exc:
+                logger.debug("Embed request failed: %s", type(exc).__name__)
+                continue
+            for stream in streams:
+                store_player_source(container, event, stream)
 
     def _extract_embed_urls(self, soup: BeautifulSoup) -> list[str]:
         urls = []
@@ -165,30 +163,27 @@ class AnimesOnlineIO:
         The ``?prime`` embed serves AniDrive HLS (``static.anidrive.click``);
         the plain token serves blogger ``redirector.googlevideo.com`` MP4s.
         """
-        try:
-            r = http_get_with_retry(
-                embed_url,
-                headers={**HEADERS, "Referer": referer or f"{BASE_URL}/"},
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=True,
-            )
-            streams = []
-            for payload in self._decode_all_juicy_payloads(r.text):
-                for source in self._extract_sources_from_payload(payload):
-                    file_url = source.get("file", "")
-                    if file_url.startswith("http"):
-                        streams.append(self._follow_redirector(file_url))
-            if not streams:
-                raise ValueError("No jwplayer sources in embed payload")
-            return streams
-        except Exception as exc:
-            logger.warning(
-                "AnimesOnlineIO embed resolve failed for '%s': %r",
-                embed_url,
-                exc,
-                exc_info=True,
-            )
-            return []
+        response = http_get_with_retry(
+            embed_url,
+            # AniDrive rejects a plain GET even with the correct Referer.
+            headers={
+                **HEADERS,
+                "Referer": referer or f"{BASE_URL}/",
+                "Sec-Fetch-Dest": "iframe",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "cross-site",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+        streams = []
+        for payload in self._decode_all_juicy_payloads(response.text):
+            for source in self._extract_sources_from_payload(payload):
+                url = source.get("file")
+                if isinstance(url, str) and url.startswith(("https://", "http://")):
+                    if resolved := self._follow_redirector(url):
+                        streams.append(resolved)
+        return streams
 
     @staticmethod
     def _extract_sources_from_payload(payload: str) -> list[dict]:
@@ -243,29 +238,30 @@ class AnimesOnlineIO:
         return payloads[0]
 
     @staticmethod
-    def _follow_redirector(url: str) -> str:
-        """Resolve redirector.googlevideo.com hops; mpv/ffmpeg fail on the redirect."""
-        if "redirector.googlevideo.com" not in url:
+    def _follow_redirector(url: str) -> str | None:
+        """Check the signed destination without downloading the entire video."""
+        if urllib.parse.urlsplit(url).hostname != "redirector.googlevideo.com":
             return url
         try:
-            r = http_request_with_retry(
+            with get_shared_http_client().stream(
                 "GET",
                 url,
-                headers=HEADERS,
-                timeout=REQUEST_TIMEOUT,
-                follow_redirects=False,
-                expected_status_codes={301, 302, 303, 307, 308},
-            )
-            location = r.headers.get("location", "")
-            return location if location.startswith("http") else url
-        except (httpx.HTTPError, OSError, ValueError) as exc:
-            logger.debug(
-                "Could not resolve googlevideo redirector %s: %r",
-                url,
-                exc,
-                exc_info=True,
-            )
-            return url
+                headers={
+                    "User-Agent": DEFAULT_STREAM_USER_AGENT,
+                    "Referer": "https://anidrive.click/",
+                    "Range": "bytes=0-",
+                },
+                timeout=bounded_timeout(REQUEST_TIMEOUT),
+                follow_redirects=True,
+            ) as response:
+                if response.status_code in (200, 206) and response.headers.get(
+                    "content-type", ""
+                ).startswith("video/"):
+                    return str(response.url)
+                logger.debug("Google Video rejected media request (HTTP %s)", response.status_code)
+        except httpx.HTTPError as exc:
+            logger.debug("Google Video request failed: %s", type(exc).__name__)
+        return None
 
     @staticmethod
     def _normalize_url(url: str) -> str:

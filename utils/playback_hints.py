@@ -1,6 +1,7 @@
 """MPV playback hints for source-specific stream URLs."""
 
 import re
+from urllib.parse import urlsplit
 
 from utils.logging import get_logger
 
@@ -93,17 +94,18 @@ def resolve_mpv_stream_options(url: str, referrer: str | None) -> tuple[str | No
     files. FFmpeg rejects those unless ``extension_picky=0`` and the anivideo
     Referer is forwarded to every segment request.
 
+    The MaximaImg HLS host also checks the Anivideo Referer.
+
     AniDrive HLS (``static.anidrive.click``) is Referer-gated on the token embed
     URL. The episode page alone gets HTTP 403, so the token is resolved here and
     forwarded to every segment request as well.
     """
-    if is_imagesskill_hls(url):
-        effective_referrer = _ANIVIDEO_REFERER
-        header_block = (
-            f"Referer: {effective_referrer}\\r\\nUser-Agent: {DEFAULT_STREAM_USER_AGENT}\\r\\n"
-        )
-        demuxer_lavf_o = f"extension_picky=0,headers={header_block}"
-        return effective_referrer, demuxer_lavf_o
+    stream = urlsplit(url)
+    maxima_hls = stream.hostname == "cdn-sv01.maximaimg.online" and stream.path.lower().endswith(
+        ".m3u8"
+    )
+    if is_imagesskill_hls(url) or maxima_hls:
+        return _ANIVIDEO_REFERER, f"extension_picky=0,{_lavf_headers(_ANIVIDEO_REFERER)}"
 
     if is_anidrive_hls(url):
         effective_referrer = resolve_anidrive_referrer(url, referrer)

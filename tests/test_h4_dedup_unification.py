@@ -77,7 +77,7 @@ class TestUnifiedMangaUrlTemplates:
         # The service's _get_chapters_from_source uses build_manga_url internally.
         # Verify both known template sources produce the exact historical URLs.
         assert build_manga_url("mangadex", "uuid") == "https://mangadex.org/title/uuid"
-        assert build_manga_url("mugiwaras", "abc") == "https://mugiwarasoficial.com/manga/abc/"
+        assert build_manga_url("mugiwaras", "abc") == "https://mugiwarasoficial.org/manga/abc/"
         assert build_manga_url("mangalivre", "xyz") == "https://mangalivre.blog/manga/xyz/"
 
     def test_unknown_source_returns_none(self):

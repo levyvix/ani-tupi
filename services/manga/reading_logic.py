@@ -7,7 +7,7 @@ from models.models import ChapterData
 
 
 MANGA_URL_TEMPLATES = {
-    "mugiwaras": "https://mugiwarasoficial.com/manga/{}/",
+    "mugiwaras": "https://mugiwarasoficial.org/manga/{}/",
     "mangadex": "https://mangadex.org/title/{}",
     "mangalivre": "https://mangalivre.blog/manga/{}/",
 }

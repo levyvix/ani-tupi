@@ -79,3 +79,18 @@ def test_resolve_mpv_stream_options_for_anidrive_fails_open():
     assert referrer == "https://anroll.io/1/"
     assert lavf is None
     playback_hints._anidrive_referrer_cache.clear()
+
+
+def test_maxima_playlist_and_segments_use_anivideo_referrer():
+    for episode in ("https://sushianimes.com.br/anime/ep", "https://www.anitube.zip/video/1/"):
+        ref, options = resolve_mpv_stream_options(
+            "https://cdn-sv01.maximaimg.online/stream/j/anime/05.mp4/index.m3u8?v=1", episode
+        )
+        assert ref == "https://api.anivideo.net/"
+        assert options and f"Referer: {ref}" in options
+        for url in (
+            "https://other.example/index.m3u8",
+            "https://cdn-sv01.maximaimg.online/video.mp4",
+            "https://other.example/cdn-sv01.maximaimg.online/index.m3u8",
+        ):
+            assert resolve_mpv_stream_options(url, episode) == (episode, None)
