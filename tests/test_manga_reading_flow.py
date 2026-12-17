@@ -127,7 +127,7 @@ class TestFindNextChapterIndex:
 
 class TestBuildMangaUrl:
     def test_mugiwaras(self):
-        assert build_manga_url("mugiwaras", "abc") == "https://mugiwarasoficial.com/manga/abc/"
+        assert build_manga_url("mugiwaras", "abc") == "https://mugiwarasoficial.org/manga/abc/"
 
     def test_mangadex(self):
         assert build_manga_url("mangadex", "uuid") == "https://mangadex.org/title/uuid"

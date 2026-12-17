@@ -122,7 +122,7 @@ class MangaLivre:
                         link = links[0]
                         if not link:
                             continue
-                        url_val = link.attrib.get("href", "")  # type: ignore
+                        url_val = link.get("href", "")
                         url = (
                             url_val if isinstance(url_val, str) else str(url_val) if url_val else ""
                         )
@@ -260,7 +260,7 @@ class MangaLivre:
                     link = links[0]
                     if not link:
                         continue
-                    url_val = link.attrib.get("href", "")  # type: ignore[union-attr]
+                    url_val = link.get("href", "")
                     chapter_url = (
                         url_val if isinstance(url_val, str) else str(url_val) if url_val else ""
                     )
@@ -372,10 +372,10 @@ class MangaLivre:
                     # Try multiple attributes where image URL might be
                     # WordPress lazy-loading uses data-src or data-lazy-src
                     img_url = (
-                        img.attrib.get("data-src")  # type: ignore
-                        or img.attrib.get("data-lazy-src")  # type: ignore
-                        or img.attrib.get("src")  # type: ignore
-                        or img.attrib.get("data-original")  # type: ignore
+                        img.get("data-src")
+                        or img.get("data-lazy-src")
+                        or img.get("src")
+                        or img.get("data-original")
                     )
 
                     # Skip if no URL

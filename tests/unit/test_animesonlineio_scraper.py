@@ -2,9 +2,13 @@
 
 import base64
 import json
+from threading import Event
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 from scrapers.plugins.animesonlineio import AnimesOnlineIO
+from utils.playback_hints import DEFAULT_STREAM_USER_AGENT
 
 
 def _response(html: str) -> MagicMock:
@@ -97,23 +101,64 @@ class TestEmbedResolve:
         embed_headers = mock_get.call_args_list[1].kwargs["headers"]
         assert embed_headers["Referer"] == "https://animesonline.io/66875/"
 
-    @patch("scrapers.plugins.animesonlineio.http_request_with_retry")
-    def test_follow_redirector_accepts_redirect_status_to_read_location(self, mock_request):
-        response = MagicMock()
-        response.headers = {"location": "https://cdn.example.com/video.mp4"}
-        mock_request.return_value = response
+    @patch("httpx.Client.stream")
+    @patch("scrapers.plugins.animesonlineio.http_get_with_retry")
+    def test_denied_embed_skips_media_request(self, get, stream):
+        episode = "https://animesonline.io/33093/"
+        embed = "https://anidrive.click/token/abc"
+        request = httpx.Request("GET", embed)
+        get.side_effect = [
+            _response(f'<iframe data-src="{embed}"></iframe>'),
+            httpx.HTTPStatusError(
+                "blocked", request=request, response=httpx.Response(403, request=request)
+            ),
+        ]
+        container = []
+        self.scraper.search_player_src(episode, container, Event())
+        assert not container
+        stream.assert_not_called()
 
-        resolved = self.scraper._follow_redirector("https://redirector.googlevideo.com/video")
-
-        assert resolved == "https://cdn.example.com/video.mp4"
-        assert mock_request.call_args.args == (
-            "GET",
-            "https://redirector.googlevideo.com/video",
+    @patch("httpx.Client.stream")
+    @patch("scrapers.plugins.animesonlineio.http_get_with_retry")
+    def test_google_video_checks_redirect_destination(self, get, stream):
+        episode = "https://animesonline.io/33093/"
+        call = _encode_juicy_block(
+            '{"sources":[{"file":"https://redirector.googlevideo.com/videoplayback"}],"tracks":[]}'
+        )[0]
+        get.side_effect = [
+            _response('<iframe data-src="https://anidrive.click/token/abc"></iframe>'),
+            _response(call),
+        ]
+        media = "https://cdn.googlevideo.com/videoplayback"
+        stream.return_value.__enter__.return_value = httpx.Response(
+            206, headers={"Content-Type": "video/mp4"}, request=httpx.Request("GET", media)
         )
-        assert mock_request.call_args.kwargs["expected_status_codes"] == {
-            301,
-            302,
-            303,
-            307,
-            308,
-        }
+        container = []
+        self.scraper.search_player_src(episode, container, Event())
+        assert container == [media]
+        headers = get.call_args.kwargs["headers"]
+        assert headers["Sec-Fetch-Dest"] == "iframe"
+        assert headers["Sec-Fetch-Mode"] == "navigate"
+        assert headers["Sec-Fetch-Site"] == "cross-site"
+        assert "text/html" in headers["Accept"]
+        assert headers["User-Agent"] == DEFAULT_STREAM_USER_AGENT
+        assert stream.call_args.kwargs["headers"]["User-Agent"] == DEFAULT_STREAM_USER_AGENT
+        assert stream.call_args.kwargs["follow_redirects"]
+
+    @patch("httpx.Client.stream")
+    @patch("scrapers.plugins.animesonlineio.http_get_with_retry")
+    def test_denied_media_is_not_an_embed_failure(self, get, stream):
+        call = _encode_juicy_block(
+            '{"sources":[{"file":"https://redirector.googlevideo.com/videoplayback"}],"tracks":[]}'
+        )[0]
+        get.side_effect = [
+            _response('<iframe data-src="https://anidrive.click/token/abc"></iframe>'),
+            _response(call),
+        ]
+        stream.return_value.__enter__.return_value = httpx.Response(
+            403, request=httpx.Request("GET", "https://cdn.googlevideo.com/video")
+        )
+        container = []
+        self.scraper.search_player_src("https://animesonline.io/45477/", container, Event())
+        assert not container
+        stream.assert_called_once()

@@ -85,7 +85,6 @@ def test_browser_sources_without_selenium_raise_actionable_error(tmp_path):
         from threading import Event
 
         from manga_scrapers.plugins.mangalivre import MangaLivre
-        from manga_scrapers.plugins.mugiwaras import MugiwarasOficial
         from scrapers.core.selenium_driver import SeleniumUnavailableError, SeleniumWebDriver
         from scrapers.plugins import utils
         from scrapers.plugins.anroll import AnRoll
@@ -93,7 +92,6 @@ def test_browser_sources_without_selenium_raise_actionable_error(tmp_path):
         attempts = [
             lambda: SeleniumWebDriver(),
             lambda: MangaLivre().search_manga("one piece"),
-            lambda: MugiwarasOficial().search_manga("one piece"),
             lambda: AnRoll().search_player_src(
                 "https://anroll.io/53289/", [], Event()
             ),

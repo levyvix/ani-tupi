@@ -318,3 +318,29 @@ def test_extraction_user_agent_matches_mpv_user_agent():
     from utils.playback_hints import DEFAULT_STREAM_USER_AGENT
 
     assert HEADERS["User-Agent"] == DEFAULT_STREAM_USER_AGENT
+
+
+@patch("scrapers.plugins.anroll.http_get_with_retry")
+def test_filler_routes_keep_episode_numbers_and_ignore_other_seasons(mock_get):
+    routes = [
+        "filler-280",
+        "filler-280-2",
+        "episodio-58",
+        "2-filler-57",
+        "filler-57",
+        "episodio-56",
+    ]
+    prefix = "/episodios/naruto-shippuden-"
+    mock_get.return_value = _html_response(
+        '<div class="episodes">'
+        + "".join(f'<a href="{prefix}{route}/"></a>' for route in routes)
+        + "</div>"
+    )
+    (batch,) = AnRoll().search_episodes(
+        "Naruto Shippuden", "https://anroll.cc/animes/naruto-shippuden/", None
+    )
+    assert batch.titles == [f"Episódio {n}" for n in (56, 57, 58, 280)]
+    assert batch.urls == [
+        f"https://anroll.cc{prefix}{route}/"
+        for route in ("episodio-56", "filler-57", "episodio-58", "filler-280")
+    ]
