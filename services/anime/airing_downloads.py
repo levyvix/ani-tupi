@@ -14,6 +14,7 @@ from typing import Any
 
 from models.download import AiringEpisodeCandidate, AiringSourceBinding
 from services.anilist.client import AiringWatchQueryResult, anilist_client
+from services.anime.airing_grace import is_monitor_eligible
 from services.anime.airing_sources import EffectiveAiringSource, get_effective_source
 from services.anime.source_contexts import (
     binding_from_source_candidates,
@@ -64,7 +65,10 @@ class AiringSelection:
 
 
 def filter_current_releasing(entries: list[dict]) -> list[dict]:
-    """Filter and deduplicate raw Watching entries defensively."""
+    """Filter and deduplicate raw Watching entries defensively.
+
+    Includes releasing anime plus finished anime still within the grace period.
+    """
     result: list[dict] = []
     seen_ids: set[int] = set()
     for entry in entries:
@@ -74,7 +78,7 @@ def filter_current_releasing(entries: list[dict]) -> list[dict]:
         media = entry.get("media")
         if list_status is not None and list_status != "CURRENT":
             continue
-        if not isinstance(media, dict) or media.get("status") != "RELEASING":
+        if not isinstance(media, dict) or not is_monitor_eligible(media):
             continue
         media_id = media.get("id")
         if not isinstance(media_id, int) or media_id <= 0 or media_id in seen_ids:
@@ -112,16 +116,27 @@ def _episode_number(title: str) -> int | None:
     return number if number > 0 else None
 
 
-def _future_airing_cutoff(media: dict, now: float) -> int | None:
+def _published_cutoff(media: dict, now: float) -> int | None:
     next_airing = media.get("nextAiringEpisode")
-    if not isinstance(next_airing, dict):
-        return None
-    episode = next_airing.get("episode")
-    airing_at = next_airing.get("airingAt")
-    if not isinstance(episode, int) or episode < 1:
-        return None
-    if isinstance(airing_at, (int, float)) and airing_at > now:
-        return episode
+    if isinstance(next_airing, dict):
+        episode = next_airing.get("episode")
+        airing_at = next_airing.get("airingAt")
+        if (
+            isinstance(episode, int)
+            and episode >= 1
+            and isinstance(airing_at, (int, float))
+            and airing_at > now
+        ):
+            return episode
+
+    if is_monitor_eligible(media, now=now) and str(media.get("status") or "").upper() == "FINISHED":
+        total_episodes = media.get("episodes")
+        if (
+            isinstance(total_episodes, int)
+            and not isinstance(total_episodes, bool)
+            and total_episodes > 0
+        ):
+            return total_episodes + 1
     return None
 
 
@@ -131,7 +146,7 @@ def unwatched_range(entry: dict, *, now: float) -> range | None:
     progress = entry.get("progress")
     if not isinstance(media, dict) or not isinstance(progress, int) or progress < 0:
         return None
-    cutoff = _future_airing_cutoff(media, now)
+    cutoff = _published_cutoff(media, now)
     return range(progress + 1, cutoff) if cutoff is not None else None
 
 
@@ -154,12 +169,13 @@ def select_published_episodes(
     numbers remain missing; no positional fallback or range expansion is used.
     """
     media = entry.get("media")
-    if not isinstance(media, dict) or media.get("status") != "RELEASING":
+    effective_now = time.time() if now is None else now
+    if not isinstance(media, dict) or not is_monitor_eligible(media, now=effective_now):
         return []
 
     progress = entry.get("progress", 0)
     progress = progress if isinstance(progress, int) and progress >= 0 else 0
-    cutoff = _future_airing_cutoff(media, time.time() if now is None else now)
+    cutoff = _published_cutoff(media, effective_now)
     candidates: dict[int, AiringEpisodeCandidate] = {}
     ambiguous: set[int] = set()
 

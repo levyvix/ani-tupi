@@ -537,7 +537,7 @@ class AiringSettings(BaseModel):
         60,
         ge=1,
         le=365,
-        description="Dias para manter um anime visível na aba Novos episódios após o fim da exibição (padrão: 60)",
+        description="Dias para manter um anime visível na aba Novos episódios e no monitor após o fim da exibição (padrão: 60)",
     )
 
 

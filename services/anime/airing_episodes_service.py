@@ -9,16 +9,16 @@ This service supports the "Novos Episódios" (New Episodes) tab feature by:
 - Returning structured AiringAnimeEntry objects for display
 """
 
+import time
+from datetime import datetime
+
 from pydantic import ValidationError
 
-from utils.logging import get_logger
-import time
-from datetime import datetime, UTC
-
-from models.config import settings
 from models.models import AiringAnimeEntry, AniListTitle
 from services.anilist.client import anilist_client
+from services.anime.airing_grace import is_within_grace_period, parse_end_date
 from utils.cache import get_cache
+from utils.logging import get_logger
 
 __all__ = [
     "AiringEpisodesService",
@@ -54,20 +54,7 @@ class AiringEpisodesService:
         Returns:
             datetime in UTC or None if end_date is None or year is missing
         """
-        if not end_date:
-            return None
-
-        year = end_date.get("year")
-        if not year:
-            return None
-
-        month = end_date.get("month") or 1
-        day = end_date.get("day") or 1
-
-        try:
-            return datetime(year, month, day, tzinfo=UTC)
-        except ValueError:
-            return None
+        return parse_end_date(end_date)
 
     @staticmethod
     def _is_within_grace_period(end_date_obj: dict | None) -> bool:
@@ -79,13 +66,7 @@ class AiringEpisodesService:
         Returns:
             True if the anime ended less than GRACE_PERIOD_DAYS days ago
         """
-        end_dt = AiringEpisodesService._parse_end_date(end_date_obj)
-        if end_dt is None:
-            return False
-
-        now = datetime.now(tz=UTC)
-        delta = now - end_dt
-        return delta.days < settings.airing.grace_period_days
+        return is_within_grace_period(end_date_obj)
 
     @staticmethod
     def _is_awaiting_episode(airing_at: int | None) -> bool:

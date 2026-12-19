@@ -203,8 +203,10 @@ ani-tupi update
 ### Monitor de episódios em lançamento
 
 O monitor prepara episódios de animes que estão em `Watching` no AniList e
-continuam com status `RELEASING`. A primeira execução também tenta baixar o
-backlog acima do seu progresso atual. Os arquivos usam o destino configurado em
+continuam com status `RELEASING`, além de animes finalizados recentemente
+dentro do período de carência configurado em `airing.grace_period_days`
+(padrão: 60 dias). A primeira execução também tenta baixar o backlog acima do
+seu progresso atual. Os arquivos usam o destino configurado em
 `ani-tupi config` → `AnimeDownloadSettings` (por padrão,
 `~/.local/share/ani-tupi/anime`).
 

@@ -23,7 +23,12 @@ from tqdm import tqdm
 
 from models.config import get_data_path, settings
 from services.anilist.client import anilist_client
-from services.anime.airing_downloads import AiringDownloadsService, is_caught_up, unwatched_range
+from services.anime.airing_downloads import (
+    AiringDownloadsService,
+    is_caught_up,
+    unwatched_range,
+)
+from services.anime.airing_grace import is_monitor_eligible
 from services.anime.airing_notifications import AiringDownloadNotifier, DownloadNotice
 from services.anime.airing_sources import EffectiveAiringSource
 from services.anime.download_catalog import DownloadCatalog
@@ -321,8 +326,7 @@ class AiringDownloadScheduler:
 
     @staticmethod
     def _is_releasing(media: Any) -> bool:
-        status = _value(media, "status")
-        return str(status or "").upper() == "RELEASING"
+        return is_monitor_eligible(media)
 
     def _resolve_binding(self, anilist_id: int) -> Any | None:
         resolver = self.binding_resolver
@@ -395,11 +399,19 @@ class AiringDownloadScheduler:
         season = params.get("season", 1) if isinstance(params, dict) else 1
         episode_numbers = self.repository.get_episode_list(_value(binding, "title", title), season)
         progress = int(_value(entry, "progress", 0) or 0)
-        next_airing = _value(_value(entry, "media", entry), "nextAiringEpisode")
+        media = _value(entry, "media", entry)
+        next_airing = _value(media, "nextAiringEpisode")
         next_episode = _value(next_airing, "episode") if next_airing else None
         candidates = [number for number in episode_numbers if number > progress]
         if next_episode:
             candidates = [number for number in candidates if number < int(next_episode)]
+        total_episodes = _value(media, "episodes")
+        if (
+            isinstance(total_episodes, int)
+            and not isinstance(total_episodes, bool)
+            and total_episodes > 0
+        ):
+            candidates = [number for number in candidates if number <= total_episodes]
         if not candidates:
             return {"status": "skipped", "reason": "no_available_episodes", "skipped": 1}
 

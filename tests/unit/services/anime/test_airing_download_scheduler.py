@@ -239,6 +239,58 @@ def test_cycle_skips_non_releasing_and_unconfigured_anime(tmp_path: Path):
     assert result.skipped == 2
 
 
+def test_cycle_processes_finished_anime_within_grace_period(tmp_path: Path):
+    from datetime import UTC, datetime, timedelta
+
+    recent = datetime.now(tz=UTC) - timedelta(days=5)
+    entry = _entry(1, "Finished Recently", "FINISHED")
+    entry["progress"] = 11
+    entry["media"]["episodes"] = 12
+    entry["media"]["endDate"] = {"year": recent.year, "month": recent.month, "day": recent.day}
+
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([entry]),
+        binding_resolver={1: {"source": "a"}},
+        processor=lambda *_: {"status": "completed", "successful": 1, "downloaded": [12]},
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+
+    result = scheduler.run_once()
+
+    assert result.exit_code == 0
+    assert result.total_releasing == 1
+    assert result.animes[0]["downloaded"] == [12]
+    assert result.successful == 1
+
+
+def test_cycle_finished_in_grace_caught_up_skips_source_lookup(tmp_path: Path):
+    from datetime import UTC, datetime, timedelta
+
+    recent = datetime.now(tz=UTC) - timedelta(days=5)
+    entry = _entry(1, "Finished Recently", "FINISHED")
+    entry["progress"] = 12
+    entry["media"]["episodes"] = 12
+    entry["media"]["endDate"] = {"year": recent.year, "month": recent.month, "day": recent.day}
+    lookups = []
+
+    scheduler = AiringDownloadScheduler(
+        client=FakeClient([entry]),
+        binding_resolver=lookups.append,
+        state_path=tmp_path / "state.json",
+        lock_path=tmp_path / "lock",
+        log_path=tmp_path / "monitor.log",
+    )
+
+    result = scheduler.run_once()
+
+    assert result.exit_code == 0
+    assert result.caught_up == 1
+    assert lookups == []
+    assert result.animes == []
+
+
 def test_mapped_source_episode_uses_source_number_for_storage(tmp_path: Path):
     binding = AiringSourceBinding(
         title="Mapped Anime",
