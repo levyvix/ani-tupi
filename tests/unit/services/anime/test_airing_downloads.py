@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from models.download import AiringSourceBinding, AiringSourceCandidate
@@ -6,7 +7,10 @@ from services.anilist.client import AiringWatchQueryResult
 from services.anime.airing_downloads import (
     AiringDownloadsService,
     AiringMonitorQueryError,
+    filter_current_releasing,
+    is_caught_up,
     select_published_episodes,
+    unwatched_range,
 )
 
 
@@ -77,6 +81,73 @@ def test_finished_media_has_no_candidates():
         select_published_episodes(_entry(status="FINISHED"), _binding(), [_batch("Episode 5")])
         == []
     )
+
+
+def _finished_entry(*, progress=4, end_date=None, media_id=7):
+    return {
+        "status": "CURRENT",
+        "progress": progress,
+        "media": {
+            "id": media_id,
+            "status": "FINISHED",
+            "episodes": 5,
+            "endDate": end_date or {"year": 2026, "month": 12, "day": 10},
+            "nextAiringEpisode": None,
+        },
+    }
+
+
+def test_finished_within_grace_selects_final_episode():
+    now = datetime(2026, 12, 19, tzinfo=UTC).timestamp()
+
+    result = select_published_episodes(
+        _finished_entry(progress=4),
+        _binding(),
+        [_batch("Episode 5", "Episode 6")],
+        now=now,
+    )
+
+    assert [(episode.episode_number, episode.title) for episode in result] == [(5, "Episode 5")]
+
+
+def test_finished_outside_grace_has_no_candidates():
+    now = datetime(2026, 12, 19, tzinfo=UTC).timestamp()
+    entry = _finished_entry(end_date={"year": 2000, "month": 1, "day": 1})
+
+    assert select_published_episodes(entry, _binding(), [_batch("Episode 5")], now=now) == []
+
+
+def test_finished_within_grace_backlog_uses_total_episodes():
+    now = datetime(2026, 12, 19, tzinfo=UTC).timestamp()
+    entry = _finished_entry(progress=4)
+
+    assert unwatched_range(entry, now=now) == range(5, 6)
+    assert is_caught_up(entry, now=now) is False
+    assert is_caught_up(_finished_entry(progress=5), now=now) is True
+
+
+def test_filter_includes_finished_within_grace_only():
+    recent = datetime.now(tz=UTC) - timedelta(days=5)
+    recent_entry = {
+        "status": "CURRENT",
+        "media": {
+            "id": 1,
+            "status": "FINISHED",
+            "endDate": {"year": recent.year, "month": recent.month, "day": recent.day},
+        },
+    }
+    old_entry = {
+        "status": "CURRENT",
+        "media": {
+            "id": 2,
+            "status": "FINISHED",
+            "endDate": {"year": 2000, "month": 1, "day": 1},
+        },
+    }
+
+    assert [
+        entry["media"]["id"] for entry in filter_current_releasing([recent_entry, old_entry])
+    ] == [1]
 
 
 def test_conflicting_urls_for_same_episode_are_ignored():

@@ -1,17 +1,24 @@
 from tests.fixtures.anilist import anilist_errors, graphql_response
 
 
-def _entry(media_id: int, status: str = "RELEASING") -> dict:
+def _entry(
+    media_id: int,
+    status: str = "RELEASING",
+    end_date: dict | None = None,
+) -> dict:
+    media = {
+        "id": media_id,
+        "title": {"romaji": "Test", "english": "Test", "native": "T"},
+        "status": status,
+        "episodes": 12,
+        "nextAiringEpisode": None,
+    }
+    if end_date is not None:
+        media["endDate"] = end_date
     return {
         "status": "CURRENT",
         "progress": 3,
-        "media": {
-            "id": media_id,
-            "title": {"romaji": "Test", "english": "Test", "native": "T"},
-            "status": status,
-            "episodes": 12,
-            "nextAiringEpisode": None,
-        },
+        "media": media,
     }
 
 
@@ -40,6 +47,39 @@ def test_filters_releasing_and_deduplicates_media_ids(anilist_client, anilist_ht
     assert [entry["media"]["id"] for entry in result.entries] == [10]
     request = anilist_http.calls[0]
     assert "status: CURRENT" in request["json"]["query"]
+    assert "endDate" in request["json"]["query"]
+
+
+def test_keeps_finished_anime_within_grace_period(anilist_client, anilist_http):
+    from datetime import UTC, datetime, timedelta
+
+    recent = datetime.now(tz=UTC) - timedelta(days=5)
+    recent_date = {"year": recent.year, "month": recent.month, "day": recent.day}
+    anilist_http.enqueue(
+        graphql_response(
+            {
+                "MediaListCollection": {
+                    "lists": [
+                        {
+                            "entries": [
+                                _entry(10, "FINISHED", end_date=recent_date),
+                                _entry(
+                                    11,
+                                    "FINISHED",
+                                    end_date={"year": 2000, "month": 1, "day": 1},
+                                ),
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+    )
+
+    result = anilist_client.get_watching_releasing_entries()
+
+    assert result.ok is True
+    assert [entry["media"]["id"] for entry in result.entries] == [10]
 
 
 def test_api_failure_is_not_returned_as_stale_or_empty_success(anilist_client, anilist_http):

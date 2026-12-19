@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from models.models import AniListMediaListEntry, AniListRelationEdge, AniListRelationNode
 from services.anilist.anime_catalog_operations import AnimeCatalogOperationsMixin
 from services.anilist.client_protocol import AiringWatchQueryResult
+from services.anime.airing_grace import is_monitor_eligible
 from utils.logging import get_logger
 
 __all__ = ["AnimeOperationsMixin"]
@@ -325,6 +326,11 @@ class AnimeOperationsMixin(AnimeCatalogOperationsMixin):
                             }
                             status
                             episodes
+                            endDate {
+                                year
+                                month
+                                day
+                            }
                             nextAiringEpisode {
                                 episode
                                 airingAt
@@ -362,7 +368,7 @@ class AnimeOperationsMixin(AnimeCatalogOperationsMixin):
                     if entry.get("status") not in (None, "CURRENT"):
                         continue
                     media = entry.get("media")
-                    if not isinstance(media, dict) or media.get("status") != "RELEASING":
+                    if not isinstance(media, dict) or not is_monitor_eligible(media):
                         continue
                     media_id = media.get("id")
                     if not isinstance(media_id, int) or media_id <= 0 or media_id in seen_ids:
