@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from services.anime.search_ranking import rank_anime_results_by_reference
 from services.repository.search_repository import SearchRepository
 from services.repository.repository import Repository
 from models.models import AnimeMetadata
@@ -435,6 +436,49 @@ class TestSearchRepository:
         )
 
         assert titles[0].startswith("kami no shizuku 2")
+
+    def test_get_anime_titles_with_sources_prefers_roman_season_match(self):
+        """Roman season numerals should match the AniList season wording."""
+        repo = SearchRepository()
+
+        repo.add_anime(
+            "Tensei shitara Slime Datta Ken 2nd Season Dublado",
+            "http://url1.com",
+            "animesdigital",
+            {},
+        )
+        repo.add_anime(
+            "Tensei shitara Ken deshita II",
+            "http://url2.com",
+            "otakulogia",
+            {},
+        )
+
+        titles = repo.get_anime_titles_with_sources(
+            anilist_results=[
+                AniListSearchResult(
+                    anilist_id=1,
+                    score=100,
+                    title="Tensei Shitara Ken Deshita 2nd Season / Reincarnated as a Sword Season 2",
+                )
+            ]
+        )
+
+        assert titles[0].startswith("Tensei shitara Ken deshita II")
+
+    def test_reference_ranking_puts_roman_season_title_before_fuzzy_match(self):
+        """A title using II should outrank a longer unrelated prefix match."""
+        titles = [
+            "Tensei shitara Slime Datta Ken 2nd Season Dublado [animesdigital, anitube]",
+            "Tensei shitara Ken deshita II [otakulogia, animesdigital, anitube]",
+            "Tensei shitara Slime Datta Ken 2nd Season Part 2 [animesdigital, anitube]",
+        ]
+
+        ranked = rank_anime_results_by_reference(
+            titles, "Tensei Shitara Ken Deshita 2nd Season / Reincarnated as a Sword Season 2"
+        )
+
+        assert ranked[0].startswith("Tensei shitara Ken deshita II")
 
     def test_get_anime_titles_with_sources_uses_stable_tie_breaking(self):
         """Equal scores should sort deterministically."""

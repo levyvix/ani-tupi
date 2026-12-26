@@ -4,7 +4,10 @@ import re
 from functools import lru_cache
 
 from models.anime import AnimeSearchResult
-from utils.title_normalization import get_compact_normalized_title_key
+from utils.title_normalization import (
+    canonical_title_for_ranking,
+    get_compact_normalized_title_key,
+)
 from utils.title_utils import normalize_title_for_filter
 
 __all__ = ["SearchRankingMixin"]
@@ -26,6 +29,12 @@ def _title_features_cached(title: str) -> tuple[str, str, tuple[str, ...]]:
     stripped = _strip_dublado_cached(norm)
     compact = get_compact_normalized_title_key(stripped)
     return norm, compact, tuple(stripped.split())
+
+
+@lru_cache(maxsize=4096)
+def _ranking_features_cached(title: str) -> tuple[str, str, tuple[str, ...]]:
+    canonical = canonical_title_for_ranking(title)
+    return canonical, get_compact_normalized_title_key(canonical), tuple(canonical.split())
 
 
 @lru_cache(maxsize=4096)
@@ -75,6 +84,11 @@ class SearchRankingMixin:
     @staticmethod
     def _title_features(title: str) -> tuple[str, str, list[str]]:
         norm, compact, words = _title_features_cached(title)
+        return norm, compact, list(words)
+
+    @staticmethod
+    def _ranking_features(title: str) -> tuple[str, str, list[str]]:
+        norm, compact, words = _ranking_features_cached(title)
         return norm, compact, list(words)
 
     @staticmethod
@@ -129,14 +143,14 @@ class SearchRankingMixin:
     ) -> list[AnimeSearchResult | tuple[str, str]]:
         """Rank results using a canonical reference title."""
         reference_title = reference_title.split(" / ")[0]
-        ref_norm, ref_compact, ref_words = SearchRankingMixin._title_features(reference_title)
-        ref_numbers = SearchRankingMixin._extract_numeric_tokens(reference_title)
+        ref_norm, ref_compact, ref_words = SearchRankingMixin._ranking_features(reference_title)
+        ref_numbers = SearchRankingMixin._extract_numeric_tokens(ref_norm)
 
         scored = []
         for result in results:
             title = SearchRankingMixin._extract_result_title(result)
-            norm_title, compact_title, title_words = SearchRankingMixin._title_features(title)
-            title_numbers = SearchRankingMixin._extract_numeric_tokens(title)
+            norm_title, compact_title, title_words = SearchRankingMixin._ranking_features(title)
+            title_numbers = SearchRankingMixin._extract_numeric_tokens(norm_title)
 
             score = SearchRankingMixin._fuzz_score(ref_norm, ref_compact, norm_title, compact_title)
 

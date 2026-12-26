@@ -16,6 +16,7 @@ from thefuzz import fuzz
 __all__ = [
     "are_language_version_markers_compatible",
     "are_season_markers_compatible",
+    "canonical_title_for_ranking",
     "dedup_signature",
     "dedup_signature_fuzzy_key",
     "get_compact_normalized_title_key",
@@ -409,19 +410,8 @@ def _strip_mid_title_series_numeral(title: str) -> tuple[str, int | None]:
 
 
 @lru_cache(maxsize=4096)
-def dedup_signature(title: str) -> tuple[str, int | None, frozenset[str]]:
-    """Reduce a title to a merge signature: (base_key, season_num, lang_markers).
-
-    Titles from different sources merge iff their signatures are equal. Season is
-    extracted from explicit wordings (season N / Nth season / temporada N / parte N
-    / part N / cour N / sN, roman or arabic) or, failing that, a trailing bare
-    number 2-99. Season 1 (or absent) normalizes to None. Language and season tokens
-    are stripped from the base so wording differs but signatures match.
-
-    "Legendado"/sub is the implicit default in the pt-br ecosystem: sources that omit
-    a language marker are subtitled. Only an explicit dub distinguishes a release, so
-    sub-marked and unmarked titles share a signature and merge.
-    """
+def _canonical_title_parts(title: str) -> tuple[str, int | None, frozenset[str]]:
+    """Return (spaced base, season, dub markers) shared by dedup and ranking."""
     title, mid_title_season = _strip_mid_title_series_numeral(title)
     normalized = normalize_title_for_dedup(title)
     lang_markers = frozenset(get_language_version_markers(normalized)) & {"dub"}
@@ -459,8 +449,41 @@ def dedup_signature(title: str) -> tuple[str, int | None, frozenset[str]]:
         season = None
 
     base = re.sub(r"\s+", " ", base).strip()
-    base_key = base.replace(" ", "")
-    return base_key, season, lang_markers
+    return base, season, lang_markers
+
+
+@lru_cache(maxsize=4096)
+def dedup_signature(title: str) -> tuple[str, int | None, frozenset[str]]:
+    """Reduce a title to a merge signature: (base_key, season_num, lang_markers).
+
+    Titles from different sources merge iff their signatures are equal. Season is
+    extracted from explicit wordings (season N / Nth season / temporada N / parte N
+    / part N / cour N / sN, roman or arabic) or, failing that, a trailing bare
+    number 2-99. Season 1 (or absent) normalizes to None. Language and season tokens
+    are stripped from the base so wording differs but signatures match.
+
+    "Legendado"/sub is the implicit default in the pt-br ecosystem: sources that omit
+    a language marker are subtitled. Only an explicit dub distinguishes a release, so
+    sub-marked and unmarked titles share a signature and merge.
+    """
+    base, season, lang_markers = _canonical_title_parts(title)
+    return base.replace(" ", ""), season, lang_markers
+
+
+@lru_cache(maxsize=4096)
+def canonical_title_for_ranking(title: str) -> str:
+    """Return a comparable title with equivalent season markers canonicalized.
+
+    Sources spell the same season in many ways ("2nd Season", "Season 2",
+    "Temporada 2", "II", "Part 2"). Ranking all of them as ``season N`` keeps a
+    near-exact title from losing to an unrelated title that merely contains the
+    same prefix and number.
+    """
+    base, season, _lang_markers = _canonical_title_parts(title)
+    words = base.split()
+    if season is not None:
+        words.extend(("season", str(season)))
+    return " ".join(words)
 
 
 # Guards for the fuzzy cross-source merge fallback. Sources transliterate romaji

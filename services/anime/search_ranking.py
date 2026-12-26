@@ -1,7 +1,6 @@
 """Pure filtering and ranking helpers for anime search results."""
 
 from services.repository.search_repository import SearchRepository
-from utils.title_utils import normalize_title_for_filter
 
 
 def filter_anime_results(titles: list[str], query: str) -> list[str]:
@@ -55,16 +54,16 @@ def filter_anime_results(titles: list[str], query: str) -> list[str]:
 def rank_anime_results_by_reference(titles: list[str], reference_title: str) -> list[str]:
     """Rank title strings using the canonical AniList reference title."""
     reference_title = reference_title.split(" / ")[0]
-    reference_normalized = normalize_title_for_filter(reference_title)
-    reference_compact = SearchRepository._normalize_for_similarity(reference_title)
-    reference_words = SearchRepository._normalize_words_for_similarity(reference_title)
+    reference_normalized, reference_compact, reference_words = SearchRepository._ranking_features(
+        reference_title
+    )
 
     scored_titles = []
     for title in titles:
         base_title = title.split(" [")[0] if " [" in title else title
-        normalized_title = normalize_title_for_filter(base_title)
-        compact_title = SearchRepository._normalize_for_similarity(base_title)
-        title_words = SearchRepository._normalize_words_for_similarity(base_title)
+        normalized_title, compact_title, title_words = SearchRepository._ranking_features(
+            base_title
+        )
 
         score = SearchRepository._fuzz_score(
             reference_normalized,
@@ -99,14 +98,16 @@ def best_similarity_score_for_reference(titles: list[str], reference_title: str)
     if not titles or not reference_title:
         return 0
 
-    reference_normalized = normalize_title_for_filter(reference_title)
-    reference_compact = SearchRepository._normalize_for_similarity(reference_title)
+    reference_normalized, reference_compact, _reference_words = SearchRepository._ranking_features(
+        reference_title
+    )
     best_score = 0
 
     for title in titles:
         base_title = title.split(" [")[0] if " [" in title else title
-        normalized_title = normalize_title_for_filter(base_title)
-        compact_title = SearchRepository._normalize_for_similarity(base_title)
+        normalized_title, compact_title, _title_words = SearchRepository._ranking_features(
+            base_title
+        )
 
         score = SearchRepository._fuzz_score(
             reference_normalized,
