@@ -89,6 +89,31 @@ class LocalAnimeService:
         )
         return [(record.episode_number, catalog.episode_path(record)) for record in records]
 
+    def list_playable_episodes(
+        self,
+        anilist_id: int | None,
+        anime_title: str | None,
+        *,
+        season: int | None = None,
+        variant: str | None = None,
+    ) -> list[tuple[int, Path]]:
+        """Return valid downloaded episodes, preferring the AniList identity."""
+        if anilist_id is not None:
+            episodes = self.get_downloaded_episodes_by_identity(
+                anilist_id,
+                anime_title=anime_title,
+                season=season,
+                variant=variant,
+            )
+            if episodes:
+                return episodes
+        if not anime_title:
+            return []
+        try:
+            return self.get_downloaded_episodes(anime_title)
+        except FileNotFoundError:
+            return []
+
     def find_episode_path(
         self,
         anilist_id: int | None,

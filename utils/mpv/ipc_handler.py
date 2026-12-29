@@ -188,6 +188,64 @@ class IPCHandler:
             return None, None
         return urls[0], candidate.referrer or candidate.url
 
+    @staticmethod
+    def _local_episodes_from_context(context: dict) -> list[tuple[int, str]]:
+        """Return the normalized local episode list carried by the IPC context."""
+        raw_episodes = context.get("local_episodes")
+        if not raw_episodes:
+            try:
+                from services.anime.local_anime_service import LocalAnimeService
+
+                service = LocalAnimeService()
+                records = service.list_playable_episodes(
+                    context.get("anilist_id"),
+                    context.get("anime_title"),
+                    season=context.get("season", 1),
+                    variant=context.get("variant"),
+                )
+                raw_episodes = [(number, f"file://{path.resolve()}") for number, path in records]
+            except Exception:
+                raw_episodes = []
+
+        episodes: list[tuple[int, str]] = []
+        for entry in raw_episodes or []:
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
+                continue
+            try:
+                number = int(entry[0])
+            except (TypeError, ValueError):
+                continue
+            url = str(entry[1])
+            if url:
+                episodes.append((number, url))
+        return sorted(episodes, key=lambda entry: entry[0])
+
+    def _neighbor_local_episode(
+        self,
+        context: dict,
+        current_episode: int,
+        delta: int,
+    ) -> tuple[int, str] | None:
+        """Find the next/previous downloaded episode relative to the current one."""
+        episodes = self._local_episodes_from_context(context)
+        if not episodes:
+            return None
+
+        current_idx = next(
+            (idx for idx, (number, _) in enumerate(episodes) if number == current_episode),
+            None,
+        )
+        if current_idx is not None:
+            target_idx = current_idx + delta
+            if 0 <= target_idx < len(episodes):
+                return episodes[target_idx]
+            return None
+
+        if delta > 0:
+            return next((entry for entry in episodes if entry[0] > current_episode), None)
+        previous = [entry for entry in episodes if entry[0] < current_episode]
+        return previous[-1] if previous else None
+
     def _restart_without_ipc(
         self,
         mpv_process: subprocess.Popen,
@@ -317,9 +375,50 @@ class IPCHandler:
                                             anilist_id=anilist_id,
                                         )
 
-                                        next_episode_number = episode_number + 1
                                         scraper_total = episode_context.get("total_episodes")
                                         anilist_total = episode_context.get("anilist_episodes")
+                                        if source == "local":
+                                            local_next = self._neighbor_local_episode(
+                                                episode_context, episode_number, 1
+                                            )
+                                            if local_next is None:
+                                                self.send_mpv_command(
+                                                    sock,
+                                                    "show-text",
+                                                    ["Não há mais episódios disponíveis"],
+                                                )
+                                                logger.info(
+                                                    f"❌ Sem próximo episódio local após o {episode_number}"
+                                                )
+                                                continue
+                                            next_episode_number, next_url = local_next
+                                            progress_str = _format_episode_progress(
+                                                next_episode_number,
+                                                scraper_total,
+                                                anilist_total,
+                                            )
+                                            self.send_mpv_command(
+                                                sock, "loadfile", [next_url, "replace"]
+                                            )
+                                            self.send_mpv_command(
+                                                sock,
+                                                "show-text",
+                                                [f"▶️ Reproduzindo Episódio {progress_str}"],
+                                            )
+                                            new_title = (
+                                                f"{anime_title} Episode {next_episode_number}"
+                                            )
+                                            self.send_mpv_command(
+                                                sock,
+                                                "set_property",
+                                                ["force-media-title", new_title],
+                                            )
+                                            episode_context["episode_number"] = next_episode_number
+                                            episode_context["url"] = next_url
+                                            logger.info(f"▶️  Reproduzindo Episódio {progress_str}")
+                                            continue
+
+                                        next_episode_number = episode_number + 1
                                         progress_str = _format_episode_progress(
                                             next_episode_number,
                                             scraper_total,
@@ -368,6 +467,7 @@ class IPCHandler:
                                             logger.info(
                                                 f"❌ Falha ao carregar Episódio {next_episode_number}"
                                             )
+                                            continue
 
                                     elif action == "previous":
                                         from services.repository import rep
@@ -376,6 +476,49 @@ class IPCHandler:
                                         episode_number = episode_context.get("episode_number", 1)
 
                                         if not anime_title:
+                                            continue
+
+                                        source = episode_context.get("source")
+                                        if source == "local":
+                                            local_prev = self._neighbor_local_episode(
+                                                episode_context, episode_number, -1
+                                            )
+                                            if local_prev is None:
+                                                self.send_mpv_command(
+                                                    sock,
+                                                    "show-text",
+                                                    ["Não há episódios anteriores"],
+                                                )
+                                                continue
+                                            prev_episode_number, prev_url = local_prev
+                                            scraper_total = episode_context.get("total_episodes")
+                                            anilist_total = episode_context.get("anilist_episodes")
+                                            progress_str = _format_episode_progress(
+                                                prev_episode_number,
+                                                scraper_total,
+                                                anilist_total,
+                                            )
+                                            self.send_mpv_command(
+                                                sock,
+                                                "loadfile",
+                                                [prev_url, "replace"],
+                                            )
+                                            self.send_mpv_command(
+                                                sock,
+                                                "show-text",
+                                                [f"⏪ Voltando para Episódio {progress_str}"],
+                                            )
+                                            new_title = (
+                                                f"{anime_title} Episode {prev_episode_number}"
+                                            )
+                                            self.send_mpv_command(
+                                                sock,
+                                                "set_property",
+                                                ["force-media-title", new_title],
+                                            )
+                                            episode_context["episode_number"] = prev_episode_number
+                                            episode_context["url"] = prev_url
+                                            logger.info(f"⏪ Voltando para Episódio {progress_str}")
                                             continue
 
                                         prev_episode_number = max(1, episode_number - 1)
@@ -436,12 +579,14 @@ class IPCHandler:
                                                 logger.info(
                                                     f"❌ Falha ao carregar Episódio {prev_episode_number}"
                                                 )
+                                                continue
                                         else:
                                             self.send_mpv_command(
                                                 sock,
                                                 "show-text",
                                                 ["Não há episódios anteriores"],
                                             )
+                                            continue
 
                                     elif action == "reload-episode":
                                         current_url = episode_context.get("url")
@@ -457,6 +602,7 @@ class IPCHandler:
                                                 ["Reloading episode..."],
                                             )
                                             continue
+                                        continue
 
                                     elif action == "next-source":
                                         candidates = episode_context.get("candidates")

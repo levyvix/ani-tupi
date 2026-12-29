@@ -202,6 +202,7 @@ def handle_post_playback_confirmation(
     file_path: "Path | None" = None,
     source_url: str | None = None,
     season: int | None = 1,
+    auto_confirm: bool = False,
 ) -> bool:
     """Handle post-playback confirmation and syncing.
 
@@ -227,13 +228,15 @@ def handle_post_playback_confirmation(
     from services.core.history_service import save_history
     from ui.components import menu_navigate
 
-    # Ask if watched until the end
-    confirm_options = ["✅ Sim, assisti até o final", "❌ Não, parei antes."]
-    confirm = menu_navigate(
-        confirm_options, msg=f"Você assistiu o episódio {episode_number} até o final?"
-    )
-
-    confirmed = confirm == confirm_options[0]
+    if auto_confirm:
+        confirmed = True
+    else:
+        # Ask if watched until the end
+        confirm_options = ["✅ Sim, assisti até o final", "❌ Não, parei antes."]
+        confirm = menu_navigate(
+            confirm_options, msg=f"Você assistiu o episódio {episode_number} até o final?"
+        )
+        confirmed = confirm == confirm_options[0]
 
     if confirmed:
         if anilist_id and not is_local:
@@ -459,8 +462,22 @@ def anime(args) -> None:
                 anilist_id=ctx.anilist_id,
                 season=getattr(args, "season", None) or 1,
             )
+            local_episodes = None
             if url_result.is_local and url_result.player_url:
                 sources = [(url_result.player_url, "local", None)]
+                try:
+                    from services.anime.local_anime_service import LocalAnimeService
+
+                    local_episodes = [
+                        (number, f"file://{path.resolve()}")
+                        for number, path in LocalAnimeService().list_playable_episodes(
+                            ctx.anilist_id,
+                            ctx.anime_title,
+                            season=getattr(args, "season", None) or 1,
+                        )
+                    ]
+                except Exception:
+                    local_episodes = None
             else:
                 sources = build_episode_sources(
                     ctx.anime_title,
@@ -509,6 +526,7 @@ def anime(args) -> None:
             anilist_episodes=ctx.total_episodes_anilist,
             extractor=None if url_result.is_local else url_result.resolve_candidate,
             url_probe=None if url_result.is_local else probe_url_playable,
+            local_episodes=local_episodes,
         )
 
         playback_result = fallback_result.playback_result
@@ -602,6 +620,7 @@ def anime(args) -> None:
 
         # Handle post-playback confirmation only on successful playback.
         # On errors, skip confirmation to avoid accidental history corruption.
+        auto_next = playback_result.action == "auto-next" and exit_code == 0
         if exit_code == 0:
             confirmed = handle_post_playback_confirmation(
                 anime_title=ctx.anime_title,
@@ -621,9 +640,14 @@ def anime(args) -> None:
                     None,
                 ),
                 season=getattr(args, "season", None) or 1,
+                auto_confirm=auto_next,
             )
         else:
             confirmed = False
+
+        if auto_next and confirmed and final_episode < ctx.num_episodes:
+            ctx = navigate_episodes(ctx, "next")
+            continue
 
         # Check for sequels when last episode is watched and confirmed
         if confirmed and ctx.anilist_id and final_episode == ctx.num_episodes:

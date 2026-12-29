@@ -187,6 +187,66 @@ def test_post_playback_back_to_local_library_returns_to_anime_list(monkeypatch, 
     assert len(episode_list_calls) == 1
 
 
+def test_auto_next_reuses_player_and_advances_without_confirmation(monkeypatch, tmp_path):
+    """Shift+A enables autoplay; the next local episode starts without a prompt."""
+    anime_cmd = importlib.import_module("commands.anime")
+    local_anime = importlib.import_module("commands.local_anime")
+
+    service = _FakeLocalAnimeService(tmp_path)
+    menu_iter = iter(
+        [
+            "Naruto (2 eps)",  # Select anime
+            "Episódio 1",  # Select episode
+            "▶️  Assistir agora",  # Episode actions
+            "📂 Voltar à biblioteca local",  # Post playback after episode 2
+            None,  # Exit local library list
+        ]
+    )
+    calls = []
+    players = []
+    confirmations = []
+    results = iter(
+        [
+            VideoPlaybackResult(exit_code=0, action="auto-next", data={"episode": 1}),
+            VideoPlaybackResult(exit_code=0, action="quit", data={"episode": 2}),
+        ]
+    )
+
+    def fake_menu(opts, msg="", **kwargs):
+        calls.append((msg, list(opts)))
+        return next(menu_iter)
+
+    class FakePlayer:
+        def __init__(self):
+            self.autoplay = False
+            players.append(self)
+
+        def play_episode(self, **kwargs):
+            calls.append(("play_episode", kwargs))
+            self.autoplay = True
+            return next(results)
+
+    def fake_confirm(**kwargs):
+        confirmations.append(kwargs)
+        return True
+
+    monkeypatch.setattr(local_anime, "LocalAnimeService", lambda: service)
+    monkeypatch.setattr(local_anime, "menu_navigate", fake_menu)
+    monkeypatch.setattr(local_anime, "VideoPlayer", FakePlayer)
+    monkeypatch.setattr(local_anime, "_discover_anilist_id", lambda _title: 42)
+    monkeypatch.setattr(anime_cmd, "handle_post_playback_confirmation", fake_confirm)
+
+    local_anime.handle_local_library_playback(args=None)
+
+    assert len(players) == 1
+    play_calls = [kwargs for label, kwargs in calls if label == "play_episode"]
+    assert [call["episode_number"] for call in play_calls] == [1, 2]
+    assert [len(call["local_episodes"]) for call in play_calls] == [2, 2]
+    assert [call["episode_number"] for call in confirmations] == [1, 2]
+    assert confirmations[0]["auto_confirm"] is True
+    assert confirmations[1]["auto_confirm"] is False
+
+
 class TestPlayDownloadedEpisodes:
     """The AniList/airing flow opens the local selector without scraping."""
 

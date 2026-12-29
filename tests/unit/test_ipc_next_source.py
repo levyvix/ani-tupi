@@ -299,6 +299,143 @@ class TestHistoryAfterSwitch:
         assert result.data["source"] == "animefire"
 
 
+class TestLocalEpisodeNavigation:
+    """Shift+N/Shift+P navigate downloaded files without hitting scrapers."""
+
+    def _context(self, episode_number: int) -> dict:
+        return {
+            "anime_title": "Test Anime",
+            "episode_number": episode_number,
+            "total_episodes": 2,
+            "source": "local",
+            "url": f"file:///tmp/{episode_number}.mkv",
+            "referrer": None,
+            "anilist_id": 42,
+            "local_episodes": [
+                (1, "file:///tmp/1.mkv"),
+                (2, "file:///tmp/2.mkv"),
+            ],
+        }
+
+    def test_mark_next_loads_next_local_file_without_scraping(self, socket_path, monkeypatch):
+        saved = {}
+        search_calls = []
+
+        def fake_save_history_from_event(**kwargs):
+            saved.update(kwargs)
+
+        def fake_search_player(title, episode):
+            search_calls.append((title, episode))
+            return "https://online-next.mp4"
+
+        monkeypatch.setattr(
+            "services.core.history_service.save_history_from_event",
+            fake_save_history_from_event,
+        )
+        from services.repository import rep
+
+        monkeypatch.setattr(rep, "search_player", fake_search_player)
+
+        context = self._context(1)
+        _, commands = run_loop(
+            socket_path,
+            [{"event": "client-message", "args": ["mark-next"]}],
+            context,
+        )
+
+        assert ["loadfile", "file:///tmp/2.mkv", "replace"] in commands
+        assert search_calls == []
+        assert context["episode_number"] == 2
+        assert context["url"] == "file:///tmp/2.mkv"
+        assert saved["source"] == "local"
+        assert saved["episode_idx"] == 0
+
+    def test_mark_next_at_last_local_episode_does_not_fall_back_online(
+        self, socket_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "services.core.history_service.save_history_from_event",
+            lambda **kwargs: None,
+        )
+        from services.repository import rep
+
+        def fake_search_player(title, episode):
+            raise AssertionError("local navigation must not call scraper search")
+
+        monkeypatch.setattr(rep, "search_player", fake_search_player)
+
+        context = self._context(2)
+        result, commands = run_loop(
+            socket_path,
+            [{"event": "client-message", "args": ["mark-next"]}],
+            context,
+        )
+
+        assert result.action != "next"
+        assert commands_of(commands, "loadfile") == []
+        texts = [c[1] for c in commands_of(commands, "show-text")]
+        assert "Não há mais episódios disponíveis" in texts
+        assert context["episode_number"] == 2
+
+    def test_failed_online_mark_next_does_not_advance_to_missing_episode(
+        self, socket_path, monkeypatch
+    ):
+        """A failed next lookup must not surface action=next for that episode."""
+        saved = []
+
+        def fake_save_history_from_event(**kwargs):
+            saved.append(kwargs)
+
+        monkeypatch.setattr(
+            "services.core.history_service.save_history_from_event",
+            fake_save_history_from_event,
+        )
+        from services.repository import rep
+
+        monkeypatch.setattr(rep, "search_player", lambda title, ep: None)
+
+        context = {
+            "anime_title": "Test Anime",
+            "episode_number": 9,
+            "total_episodes": 12,
+            "source": "anitube",
+            "url": "https://video-9.mp4",
+            "referrer": None,
+            "anilist_id": 42,
+        }
+        result, commands = run_loop(
+            socket_path,
+            [{"event": "client-message", "args": ["mark-next"]}],
+            context,
+        )
+
+        assert result.action != "next"
+        assert context["episode_number"] == 9
+        assert len(saved) == 1
+        assert saved[0]["episode_idx"] == 8
+        texts = [c[1] for c in commands_of(commands, "show-text")]
+        assert any("Não há mais episódios" in text for text in texts)
+
+    def test_previous_loads_previous_local_file_without_scraping(self, socket_path, monkeypatch):
+        from services.repository import rep
+
+        def fake_search_player(title, episode):
+            raise AssertionError("local navigation must not call scraper search")
+
+        monkeypatch.setattr(rep, "search_player", fake_search_player)
+
+        context = self._context(2)
+        _, commands = run_loop(
+            socket_path,
+            [{"event": "client-message", "args": ["previous"]}],
+            context,
+        )
+
+        assert ["loadfile", "file:///tmp/1.mkv", "replace"] in commands
+        assert context["episode_number"] == 1
+        assert context["url"] == "file:///tmp/1.mkv"
+
+
 @pytest.mark.parametrize(
     ("source", "total", "expected"), [("anitube", 2, 1), ("local", 2, 0), ("anitube", 1, 0)]
 )
