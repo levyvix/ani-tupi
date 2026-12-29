@@ -73,6 +73,7 @@ class VideoPlayer:
         referrer: str | None = None,
         candidates: list[tuple[str, str, str | None]] | None = None,
         candidates_extractor: Callable[[str, str], str | list[str] | None] | None = None,
+        local_episodes: list[tuple[int, str]] | None = None,
     ) -> VideoPlaybackResult:
         """Play a single episode with optional IPC support for episode navigation.
 
@@ -124,6 +125,7 @@ class VideoPlayer:
             "anilist_id": anilist_id,
             "candidates": candidates,
             "candidates_extractor": candidates_extractor,
+            "local_episodes": local_episodes,
         }
 
         try:

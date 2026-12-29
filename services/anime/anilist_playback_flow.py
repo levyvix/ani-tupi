@@ -83,9 +83,19 @@ def _run_playback_loop(
         local_path = None
         is_local = local_episode is not None
         all_sources = []
+        local_episodes = None
         if is_local:
             local_path = local_service.path_for_record(local_episode)
             all_sources = [(f"file://{local_path.resolve()}", "local", None)]
+            local_episodes = [
+                (number, f"file://{path.resolve()}")
+                for number, path in local_service.list_playable_episodes(
+                    anilist_id,
+                    selected_anime,
+                    season=season,
+                    variant=variant,
+                )
+            ]
         else:
             all_sources = rep.get_all_episode_sources(selected_anime, episode)
             if source_filter:
@@ -111,6 +121,7 @@ def _run_playback_loop(
             anilist_episodes=total_episodes,
             extractor=None if is_local else rep.search_player_from_page,
             url_probe=None if is_local else probe_url_playable,
+            local_episodes=local_episodes,
         )
 
         result = fallback_result.playback_result

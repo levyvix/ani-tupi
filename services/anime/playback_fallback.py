@@ -106,6 +106,7 @@ def play_episode_with_fallback(
     anilist_episodes: int | None = None,
     extractor: Callable[[str, str], str | list[str] | None] | None = None,
     url_probe: Callable[[str, str | None], bool] | None = None,
+    local_episodes: list[tuple[int, str]] | None = None,
 ) -> PlaybackFallbackResult:
     """Play episode using rank-major fallback until one attempt succeeds.
 
@@ -224,6 +225,7 @@ def play_episode_with_fallback(
                     (entry[0], entry[1], entry[2] if len(entry) > 2 else None) for entry in sources
                 ],
                 candidates_extractor=extractor,
+                local_episodes=local_episodes,
             )
             last_result = result
             sources_tried.append((source, result.exit_code))

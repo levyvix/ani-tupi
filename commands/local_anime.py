@@ -244,6 +244,10 @@ def _run_episode_loop(
     Returns ``False`` only when the user asked to search online instead; the
     caller is then responsible for falling back to the online flow.
     """
+    # Reuse one player for the whole session so autoplay toggled during
+    # playback (Shift+A) survives episode transitions.
+    player = VideoPlayer()
+
     while True:
         try:
             episodes = _episodes_for_anime(service, anime_title, anilist_id)
@@ -292,8 +296,8 @@ def _run_episode_loop(
             selected_episode = None
             continue
 
-        player = VideoPlayer()
         file_url = f"file://{ep_path.resolve()}"
+        local_episodes = [(ep_num, f"file://{path.resolve()}") for ep_num, path in episodes]
 
         logger.info(f"▶️  {anime_title} · Episódio {selected_episode}")
         logger.debug(f"   Arquivo: {ep_path}")
@@ -305,9 +309,13 @@ def _run_episode_loop(
             total_episodes=None,
             source="local",
             use_ipc=True,
+            anilist_id=anilist_id,
+            local_episodes=local_episodes,
         )
 
-        if playback_result and playback_result.exit_code not in (0, 3):
+        exit_code = playback_result.exit_code if playback_result else 2
+        playback_action = playback_result.action if playback_result else "quit"
+        if playback_result and exit_code not in (0, 3):
             data = playback_result.data
             hint = data.get("error_hint") if isinstance(data, dict) else None
             logger.error(hint or "Não foi possível reproduzir o arquivo local.")
@@ -330,6 +338,7 @@ def _run_episode_loop(
 
         from commands.anime import handle_post_playback_confirmation
 
+        auto_next = playback_action == "auto-next" and exit_code == 0
         confirmed = handle_post_playback_confirmation(
             anime_title=anime_title,
             episode_number=final_episode,
@@ -338,6 +347,7 @@ def _run_episode_loop(
             source="local",
             is_local=True,
             file_path=final_ep_path,
+            auto_confirm=auto_next,
         )
         if confirmed:
             continue_from = max(continue_from or 0, final_episode)
@@ -354,6 +364,17 @@ def _run_episode_loop(
         if not episodes:
             # Cleanup removed the last download. Return to the calling menu.
             return True
+
+        if auto_next and isinstance(final_episode, int):
+            next_episode = next(
+                (ep_num for ep_num, _ in episodes if ep_num > final_episode),
+                None,
+            )
+            if next_episode is None:
+                logger.info("✅ Último episódio assistido!")
+                return True
+            selected_episode = next_episode
+            continue
 
         post_playback_action = _show_post_playback_menu(episodes, final_episode)
         current_idx = next(
