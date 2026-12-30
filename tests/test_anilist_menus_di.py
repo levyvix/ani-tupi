@@ -13,7 +13,7 @@ import pytest
 
 import ui.anilist.airing_menu as airing_menu
 import ui.anilist_menus as menus
-from models.models import AiringAnimeEntry, AniListAnime, AniListTitle
+from models.models import AiringAnimeEntry, AniListAnime, AniListViewerInfo, AniListTitle
 
 
 @pytest.fixture
@@ -161,6 +161,34 @@ class TestAiringEpisodesInvokesFactoryAndCallback:
         assert call[0][1] == 7  # anilist_id
         assert call[1]["anilist_progress"] == 3
         assert call[1]["total_episodes"] == 5
+
+
+class TestAuthenticateFlow:
+    """authenticate_flow reads the viewer name from the AniListViewerInfo model."""
+
+    def test_success_logs_username_from_model(self, restore_menus_state):
+        client = Mock()
+        client.is_authenticated.return_value = False
+        client.authenticate.return_value = True
+        client.get_viewer_info.return_value = AniListViewerInfo(id=1, name="levyvix1")
+        menus.anilist_client = client
+
+        with patch.object(menus, "logger") as logger:
+            menus.authenticate_flow()
+
+        logger.info.assert_called_once_with("Autenticado como levyvix1")
+
+    def test_success_without_viewer_info_uses_fallback(self, restore_menus_state):
+        client = Mock()
+        client.is_authenticated.return_value = False
+        client.authenticate.return_value = True
+        client.get_viewer_info.return_value = None
+        menus.anilist_client = client
+
+        with patch.object(menus, "logger") as logger:
+            menus.authenticate_flow()
+
+        logger.info.assert_called_once_with("Autenticado como usuário")
 
 
 class TestLocalLibraryDelegates:
