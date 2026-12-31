@@ -96,11 +96,19 @@ class SearchRepositoryReadersMixin:
         if filter_by_query:
             titles = [t for t in titles if self._matches_filter_query(t, filter_by_query)]
 
+        sources_by_title = None
+        if result_items is not None:
+            # Index once so a large result page stays O(n) instead of scanning
+            # every result for every title.
+            sources_by_title = {}
+            for anime in result_items:
+                sources_by_title.setdefault(anime.title, anime.sources)
+
         result = []
         for title in titles:
             source_entries = (
-                next((anime.sources for anime in result_items if anime.title == title), ())
-                if result_items is not None
+                sources_by_title.get(title, ())
+                if sources_by_title is not None
                 else state.anime_to_urls[title]
             )
             sources = {src for _, src, _ in source_entries if src != "cache"}

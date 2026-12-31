@@ -69,8 +69,10 @@ class Repository:
         """Register a scraper plugin."""
         self._search_repo.register(plugin)
         self._episode_repo.set_sources(self._search_repo.sources)
+        # PlaybackCoordinator keeps a reference to this shared sources dict and
+        # is imported lazily; creating it on first playback avoids importing
+        # the playback stack for search, listing or cached flows.
         self.sources = self._search_repo.sources
-        self._ensure_coordinator()
 
     def get_active_sources(self) -> list[str]:
         """Get list of currently registered plugin names."""

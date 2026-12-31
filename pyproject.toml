@@ -65,8 +65,32 @@ packages = ["."]
 sources = ["."]
 
 [tool.hatch.build]
-# Agent instructions stay in the repository; they are not distribution payload.
-exclude = ["/.agents", "/.claude", "/.cursor", "/.github/copilot-instructions.md"]
+# Agent instructions and dev-only files stay in the repository; they are not
+# distribution payload. One shared list avoids Hatchling target-specific
+# excludes replacing the global ones.
+exclude = [
+    "/.agents",
+    "/.claude",
+    "/.cursor",
+    "/.github",
+    "/.gitattributes",
+    "/.gitignore",
+    "/.pre-commit-config.yaml",
+    "/AGENTS.md",
+    "/CHANGELOG.md",
+    "/CLAUDE.md",
+    "/CONTRIBUTING.md",
+    "/EXCEPTION_AUDIT.md",
+    "/GEMINI.md",
+    "/docs",
+    "/install-cli.py",
+    "/install.sh",
+    "/justfile",
+    "/pyproject.toml",
+    "/scripts",
+    "/tests",
+    "/uv.lock",
+]
 
 [tool.ruff]
 line-length = 100

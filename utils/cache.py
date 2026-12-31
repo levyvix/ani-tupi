@@ -11,6 +11,7 @@ Configuration in models/config.py determines cache type and behavior.
 import time
 import threading
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from typing import Any
 from pathlib import Path
 from enum import Enum
@@ -103,7 +104,7 @@ class MemoryCache(Cache):
             max_size_mb: Maximum cache size in MB
             default_ttl: Default TTL in seconds
         """
-        self._cache: dict[str, _CacheItem] = {}
+        self._cache: OrderedDict[str, _CacheItem] = OrderedDict()
         self._max_size_bytes = max_size_mb * 1024 * 1024
         self._current_size_bytes = 0
         self._default_ttl = default_ttl
@@ -121,6 +122,7 @@ class MemoryCache(Cache):
                 self._current_size_bytes -= item.size_bytes()
                 return None
 
+            self._cache.move_to_end(key)
             item.access()
             return item.value
 
@@ -131,8 +133,8 @@ class MemoryCache(Cache):
 
         with self._lock:
             # Remove existing item
-            if key in self._cache:
-                old_item = self._cache[key]
+            old_item = self._cache.pop(key, None)
+            if old_item is not None:
                 self._current_size_bytes -= old_item.size_bytes()
 
             # Create new item
@@ -175,13 +177,11 @@ class MemoryCache(Cache):
             )
 
     def _evict_lru(self) -> None:
-        """Evict least recently used item."""
+        """Evict least recently used item in O(1)."""
         if not self._cache:
             return
 
-        lru_key = min(self._cache.keys(), key=lambda k: self._cache[k].last_accessed)
-        lru_item = self._cache[lru_key]
-        del self._cache[lru_key]
+        _, lru_item = self._cache.popitem(last=False)
         self._current_size_bytes -= lru_item.size_bytes()
 
 
@@ -336,6 +336,7 @@ class _CacheItem:
         self.ttl = ttl
         self.access_count = 0
         self.last_accessed = time.time()
+        self._size_bytes: int | None = None
 
     def is_expired(self) -> bool:
         """Check if item has expired."""
@@ -348,16 +349,18 @@ class _CacheItem:
         return self.value
 
     def size_bytes(self) -> int:
-        """Estimate size of cached item."""
-        try:
-            import json
+        """Estimate size of cached item, caching the serialization cost."""
+        if self._size_bytes is None:
+            try:
+                import json
 
-            return len(json.dumps(self.value, default=str).encode("utf-8"))
-        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-            logger.debug("Cache size estimation fallback: %r", exc)
-            import sys
+                self._size_bytes = len(json.dumps(self.value, default=str).encode("utf-8"))
+            except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+                logger.debug("Cache size estimation fallback: %r", exc)
+                import sys
 
-            return sys.getsizeof(self.value)
+                self._size_bytes = sys.getsizeof(self.value)
+        return self._size_bytes
 
 
 def create_cache(cache_type: CacheType | str) -> Cache:

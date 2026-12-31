@@ -317,6 +317,36 @@ class TestMemoryCacheTTLExpiry:
         # Should not crash; cache evicts as needed
         assert cache.get_stats().total_items >= 0
 
+    def test_lru_eviction_removes_least_recently_used_entry(self):
+        from utils.cache import MemoryCache, _CacheItem
+
+        payload = "payload"
+        item_size = _CacheItem(payload, ttl=3600).size_bytes()
+        cache = MemoryCache(default_ttl=3600)
+        cache._max_size_bytes = item_size * 2 + 1
+
+        cache.set("a", payload)
+        cache.set("b", payload)
+        assert cache.get("a") == payload  # "a" becomes most recently used
+        cache.set("c", payload)
+
+        assert cache.get("a") == payload
+        assert cache.get("b") is None
+        assert cache.get("c") == payload
+
+    def test_size_accounting_stays_consistent(self):
+        from utils.cache import MemoryCache
+
+        cache = MemoryCache(default_ttl=3600)
+        cache.set("key", {"nested": ["values", 1, 2, 3]})
+        assert cache._current_size_bytes == cache._cache["key"].size_bytes()
+
+        cache.set("key", "replacement")
+        assert cache._current_size_bytes == cache._cache["key"].size_bytes()
+
+        assert cache.delete("key") is True
+        assert cache._current_size_bytes == 0
+
 
 # ---------------------------------------------------------------------------
 # utils/cache.py – DiskCache

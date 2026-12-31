@@ -13,8 +13,6 @@ Seções:
 import json
 from typing import TYPE_CHECKING
 
-import httpx
-
 from models.config import settings
 from models.models import (
     AniListTitle,
@@ -71,6 +69,8 @@ class AniListClient(AnimeOperationsMixin, MangaOperationsMixin):
         return self.token is not None
 
     def authenticate(self, max_retries: int = 3) -> bool:
+        import httpx
+
         return client_auth.authenticate(
             self,
             max_retries,
@@ -84,9 +84,13 @@ class AniListClient(AnimeOperationsMixin, MangaOperationsMixin):
         return client_auth.parse_token(token_input)
 
     def _validate_token(self, token: str) -> bool:
+        import httpx
+
         return client_auth.validate_token(self, token, httpx_module=httpx, log=logger)
 
     def _query(self, query: str, variables: dict | None = None, token: str | None = None) -> dict:
+        import httpx
+
         return client_transport.execute_query(
             self,
             query,

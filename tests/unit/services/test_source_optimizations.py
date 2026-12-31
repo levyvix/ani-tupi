@@ -160,3 +160,12 @@ def test_clear_single_title_invalidates_only_its_episode_batches(
     assert len(calls) == 2
     repository.search_episodes("Example", anilist_id=77)
     assert len(calls) == 3
+
+
+def test_register_defers_playback_coordinator_until_needed(repository):
+    plugin = SimpleNamespace(name="demo")
+    repository.register(plugin)
+
+    assert repository._playback_coordinator is None
+    assert repository._detect_source_from_url("https://goyabu.io/anime/x") == "goyabu"
+    assert repository._playback_coordinator is not None
