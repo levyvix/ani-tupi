@@ -614,6 +614,12 @@ class RuntimeSettings(BaseModel):
         False, description="Registrar detalhes das buscas progressivas de anime"
     )
     debug_mpv: bool = Field(False, description="Registrar detalhes da reprodução no MPV")
+    playback_speed: float = Field(
+        2.0,
+        gt=0,
+        le=16,
+        description="Velocidade inicial de reprodução no MPV (padrão: 2.0)",
+    )
     disable_ipc: bool = Field(False, description="Desativar a integração IPC com o MPV")
     mpv_log_file: str | None = Field(
         None,
