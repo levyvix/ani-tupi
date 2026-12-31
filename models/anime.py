@@ -256,9 +256,31 @@ class SearchResults(BaseModel, frozen=True):
         return result_list
 
     def get_sources_for_title(self, title: str) -> list[tuple[str, str, dict]]:
-        """Return the URL/source/params entries from this snapshot for one title."""
+        """Return the URL/source/params entries from this snapshot for one title.
+
+        A fresh search can capitalize or punctuate the selected title
+        differently from the search where the user picked it. Match the exact
+        title first, then fall back to the same normalized-title and fuzzy
+        dedup rules the repository uses to merge sources across searches.
+        """
+        from utils.title_normalization import (
+            dedup_signature,
+            normalize_title_for_dedup,
+            signatures_merge,
+        )
+
         for anime in self.results:
             if anime.title == title:
+                return list(anime.sources)
+
+        normalized_title = normalize_title_for_dedup(title)
+        for anime in self.results:
+            if anime.normalized_title == normalized_title:
+                return list(anime.sources)
+
+        title_signature = dedup_signature(title)
+        for anime in self.results:
+            if signatures_merge(title_signature, dedup_signature(anime.title)):
                 return list(anime.sources)
         return []
 
