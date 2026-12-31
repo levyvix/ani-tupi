@@ -167,6 +167,7 @@ class TestMPVLauncherProcess:
 
         args = mock_popen.call_args.args[0]
         assert "--ytdl-format=best" in args
+        assert "--speed=2.0" in args
         assert not any(arg.startswith("--input-ipc-server=") for arg in args)
         assert not any(arg.startswith("--input-conf=") for arg in args)
 

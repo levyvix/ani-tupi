@@ -122,6 +122,7 @@ shift+f script-message next-source
                 "--demuxer-readahead-secs=40",
                 "--stream-buffer-size=2M",
                 "--hwdec=no",
+                f"--speed={settings.runtime.playback_speed}",
                 "--ytdl=yes",
                 f"--ytdl-format={ytdl_format or DEFAULT_YTDL_FORMAT}",
                 f"--user-agent={DEFAULT_STREAM_USER_AGENT}",
