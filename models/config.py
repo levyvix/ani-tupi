@@ -7,28 +7,18 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from utils.paths import get_data_path, get_user_config_path, get_user_settings_file
 
-def get_data_path() -> Path:
-    """Get OS-specific data directory for ani-tupi.
-
-    Returns:
-        Path: user-local application data directory for the current platform
-    """
-    if os.name == "nt":
-        return Path.home() / "AppData" / "Local" / "ani-tupi"
-    return Path.home() / ".local" / "state" / "ani-tupi"
-
-
-def get_user_config_path() -> Path:
-    """Get OS-specific user configuration directory for ani-tupi."""
-    if os.name == "nt":
-        return Path.home() / "AppData" / "Roaming" / "ani-tupi"
-    return Path.home() / ".config" / "ani-tupi"
-
-
-def get_user_settings_file() -> Path:
-    """Get file path for persisted user settings overrides."""
-    return get_user_config_path() / "settings.json"
+__all__ = [
+    "AppSettings",
+    "get_data_path",
+    "get_user_config_path",
+    "get_user_settings_file",
+    "load_user_settings_overrides",
+    "migrate_legacy_cache_performance_settings",
+    "save_user_settings_overrides",
+    "settings",
+]
 
 
 _CACHE_PERFORMANCE_LEGACY_ALIASES = (

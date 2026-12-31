@@ -11,7 +11,7 @@ import sys
 
 from loguru import logger as _base_logger
 
-from models.config import get_data_path
+from utils.paths import get_data_path
 
 # Store configuration state to prevent re-initialization
 _initialized = False

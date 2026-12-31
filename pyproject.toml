@@ -63,6 +63,28 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["."]
 sources = ["."]
+# Ship runtime modules only; tests, docs, CI config and dev tooling stay in
+# the repository/source distribution instead of bloating every install.
+exclude = [
+    "/.github",
+    "/.gitattributes",
+    "/.gitignore",
+    "/.pre-commit-config.yaml",
+    "/AGENTS.md",
+    "/CHANGELOG.md",
+    "/CLAUDE.md",
+    "/CONTRIBUTING.md",
+    "/EXCEPTION_AUDIT.md",
+    "/GEMINI.md",
+    "/docs",
+    "/install-cli.py",
+    "/install.sh",
+    "/justfile",
+    "/pyproject.toml",
+    "/scripts",
+    "/tests",
+    "/uv.lock",
+]
 
 [tool.hatch.build]
 # Agent instructions stay in the repository; they are not distribution payload.
