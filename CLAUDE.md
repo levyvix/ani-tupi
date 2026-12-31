@@ -128,13 +128,17 @@ or match them against a `Scraper(Protocol)` declaration.
 1. `discover_plugin_names()` scans `scrapers/plugins/*.py`, excluding
    `__init__.py` and `utils.py`.
 2. `load_plugins(register)` filters disabled plugins and applies configured
-   priority, then imports each selected module.
-3. The loader calls the module's `load(register)`. That function creates the
-   scraper instance and passes it to the supplied registration callback.
+   priority, then registers one `LazyPlugin` proxy per selected module. It does
+   not import the plugin modules during registration.
+3. The proxy exposes `name` immediately. On first attribute access it imports
+   the module and calls the module's `load(register)`, which creates the scraper
+   instance and passes it to the supplied registration callback; the resolved
+   instance is cached for later use.
 
 Discovery is automatic; registration is explicit **inside the plugin**. No
-central registry or loader edit is required. A discovered module without
-`load(register)` fails to load. Keep shared helper modules in `scrapers/core/`
+central registry or loader edit is required. A discovered module whose import
+fails or that lacks `load(register)` fails lazily on first plugin use, not
+during `load_plugins(register)`. Keep shared helper modules in `scrapers/core/`
 or the existing `scrapers/plugins/utils.py` so they are not treated as plugins.
 
 See [Add a New Scraper](#add-a-new-scraper) for the required methods and entry point.
@@ -299,8 +303,11 @@ def load(register) -> None:
 ```
 
 3. Keep imports, construction, and `load` free of network requests and browser
-   startup. `load_plugin(NewSourceScraper, register)` simply calls
-   `register(NewSourceScraper())`. Do not import services or the global repository
+   startup. The loader registers a lazy proxy and only imports the module and
+   runs `load(register)` on first use; `load_plugin(NewSourceScraper, register)`
+   then simply calls `register(NewSourceScraper())`. Import/construction errors
+   therefore surface on first plugin resolution rather than during
+   `load_plugins(register)`. Do not import services or the global repository
    from the plugin. Reuse HTTP retry helpers from `scrapers.plugins.utils`.
 4. Search and episode methods return lists (`[]` for no results). Player
    extraction instead appends candidates to the supplied container and returns
@@ -318,9 +325,11 @@ def load(register) -> None:
    episode ordering and title/URL alignment, player candidate ordering and
    deduplication, and failed extraction. Test real discovery and loading too:
    assert `newsource` is in `discover_plugin_names()`, then call
-   `load_plugins(instances.append, plugins=["newsource"])` and check the instance
-   name and required methods. Passing a list isolates loading; the discovery
-   assertion separately proves the file is found automatically.
+   `load_plugins(instances.append, plugins=["newsource"])` and check the proxy
+   name; access the required methods/attributes to resolve and verify the real
+   instance. Because loading is lazy, module-import and `load(register)` errors
+   only surface on first attribute access. Passing a list isolates loading; the
+   discovery assertion separately proves the file is found automatically.
 
 ```bash
 uv run --locked ruff check scrapers/plugins/newsource.py tests/unit/test_newsource_scraper.py

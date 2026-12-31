@@ -14,6 +14,28 @@ from utils.cache import MemoryCache, create_cache
 from utils.title_normalization import normalize_search_cache_key
 
 
+def test_config_module_star_import_exports_all_settings_models():
+    namespace = {}
+    exec("from models.config import *", namespace)
+
+    for name in (
+        "AniListSettings",
+        "CacheSettings",
+        "SearchSettings",
+        "PluginSettings",
+        "PerformanceSettings",
+        "RuntimeSettings",
+        "AppSettings",
+        "get_data_path",
+        "get_user_config_path",
+        "get_user_settings_file",
+        "load_user_settings_overrides",
+        "save_user_settings_overrides",
+        "settings",
+    ):
+        assert name in namespace
+
+
 def test_legacy_settings_file_maps_aliases_and_drops_dead_keys(tmp_path, monkeypatch):
     settings_file = tmp_path / "settings.json"
     settings_file.write_text(
