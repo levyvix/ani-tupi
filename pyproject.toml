@@ -63,9 +63,15 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["."]
 sources = ["."]
-# Ship runtime modules only; tests, docs, CI config and dev tooling stay in
-# the repository/source distribution instead of bloating every install.
+
+[tool.hatch.build]
+# Agent instructions and dev-only files stay in the repository; they are not
+# distribution payload. One shared list avoids Hatchling target-specific
+# excludes replacing the global ones.
 exclude = [
+    "/.agents",
+    "/.claude",
+    "/.cursor",
     "/.github",
     "/.gitattributes",
     "/.gitignore",
@@ -85,10 +91,6 @@ exclude = [
     "/tests",
     "/uv.lock",
 ]
-
-[tool.hatch.build]
-# Agent instructions stay in the repository; they are not distribution payload.
-exclude = ["/.agents", "/.claude", "/.cursor", "/.github/copilot-instructions.md"]
 
 [tool.ruff]
 line-length = 100
