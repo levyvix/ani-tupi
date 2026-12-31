@@ -105,26 +105,6 @@ jobs:
               ;;
           esac
 
-      - name: Desabilitar web search no opencode
-        run: |
-          set -euo pipefail
-          mkdir -p .opencode
-          cat > .opencode/opencode.json <<'JSON'
-          {
-            "$schema": "https://opencode.ai/config.json",
-            "websearch": false,
-            "permissions": [
-              { "action": "websearch", "resource": "*", "effect": "deny" }
-            ]
-          }
-          JSON
-          # Confirma que o opencode carregou o bloqueio antes da revisão headless.
-          HOME="$RUNNER_TEMP/opencode-home" XDG_CONFIG_HOME="$RUNNER_TEMP/opencode-home/.config" \
-            XDG_DATA_HOME="$RUNNER_TEMP/opencode-home/.local/share" \
-            XDG_CACHE_HOME="$RUNNER_TEMP/opencode-home/.cache" \
-            XDG_STATE_HOME="$RUNNER_TEMP/opencode-home/.local/state" \
-            opencode --standalone debug config | grep -q '"websearch": false'
-
       - name: Revisar
         env:
           GH_TOKEN: ${{ steps.rev.outputs.token }}
@@ -142,8 +122,6 @@ jobs:
           PROMPT=$(cat <<EOF
           Você é o revisor automático do repositório ani-tupi. NÃO altere arquivos,
           NÃO commite, NÃO faça push. Apenas leia o diff e emita um veredito.
-          NÃO use Web Search nem acesse a internet; use apenas o diff, a descrição
-          do PR e os arquivos locais do repositório.
 
           Critérios: segue o AGENTS.md? a mudança é coerente e necessária?
           há bug, regressão, teste faltando, código morto, segredo, mudança fora de escopo?
